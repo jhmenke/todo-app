@@ -53,12 +53,81 @@ test('quick dates use the server day, preserve time, and keep the Upcoming view 
     let savedTask;
     app.api = async (method, action, payload) => {
         assert.equal(payload.active_at, '2027-01-01 14:30:00');
+        assert.equal(payload.smart_schedule, undefined);
         return { id: 4, ...payload };
     };
     app.toast = (msg, timeout, keepUndo, todo) => { savedTask = todo; };
     await app.onTitleKeydown(enter());
     assert.equal(app.filterStatus, 'upcoming');
     assert.equal(savedTask.id, 4);
+});
+
+test('Enter opts new tasks into server-side date detection before a preview arrives', async () => {
+    const app = createApp();
+    app.form.title = 'Rechnung bezahlen fr um 13';
+    app.api = async (method, action, payload) => {
+        assert.equal(action, 'create_todo');
+        assert.equal(payload.smart_schedule, true);
+        assert.equal(payload.title, 'Rechnung bezahlen fr um 13');
+        assert.equal(payload.active_at, '');
+        return { id: 4, title: 'Rechnung bezahlen', active_at: '2026-11-27 13:00:00' };
+    };
+    await app.onTitleKeydown(enter());
+    assert.equal(app.modal, null);
+});
+
+test('turning off date detection leaves a date-like title untouched', async () => {
+    const app = createApp();
+    app.smartSchedule = false;
+    app.form.title = 'Rechnung bezahlen fr um 13';
+    app.api = async (method, action, payload) => {
+        assert.equal(payload.smart_schedule, undefined);
+        assert.equal(payload.title, 'Rechnung bezahlen fr um 13');
+        assert.equal(payload.active_at, '');
+        return { id: 4, ...payload };
+    };
+    await app.onTitleKeydown(enter());
+});
+
+test('bracket date tags still set an explicit schedule', async () => {
+    const app = createApp();
+    app.form.title = 'Rechnung bezahlen <2026-11-27 13:00>';
+    app.api = async (method, action, payload) => {
+        assert.equal(payload.title, 'Rechnung bezahlen');
+        assert.equal(payload.active_at, '2026-11-27 13:00:00');
+        assert.equal(payload.smart_schedule, undefined);
+        return { id: 4, ...payload };
+    };
+    await app.onTitleKeydown(enter());
+});
+
+test('bracket date tags recognize So as the next occurrence of Sunday at the specified time', () => {
+    const parseDateTag = runInNewContext(`${source}\nparseDateTag;`);
+    for (const [hour, expectedDay] of [[11, '2026-11-29'], [12, '2026-12-06'], [13, '2026-12-06']]) {
+        const {date, time} = parseDateTag('So. um 12', new Date(2026, 10, 29, hour));
+        assert.equal(date, expectedDay);
+        assert.equal(time, '12:00');
+    }
+});
+
+test('a late preview cannot replace the result for the current title', async () => {
+    const callbacks = [];
+    const app = createApp({ setTimeout: callback => callbacks.push(callback) });
+    let resolveFirst;
+    app.api = (method, action, {title}) => {
+        assert.equal(action, 'preview_todo_schedule');
+        if (title === 'Rechnung bezahlen fr um 13') return new Promise(resolve => { resolveFirst = resolve; });
+        return Promise.resolve({ active_at: null });
+    };
+    app.form.title = 'Rechnung bezahlen fr um 13';
+    app.previewSmartSchedule(app.smartScheduleTitle());
+    const first = callbacks.shift()();
+    app.form.title = 'Rechnung bezahlen';
+    app.previewSmartSchedule(app.smartScheduleTitle());
+    await callbacks.shift()();
+    resolveFirst({ active_at: '2026-11-27 13:00:00' });
+    await first;
+    assert.equal(app.smartSchedulePreview, null);
 });
 
 for (const dropdown of ['tag', 'share']) {

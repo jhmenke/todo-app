@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-11-29
+
+### Added
+
+- The web task editor uses Telegram's date parser for phrases at the start or end of new task titles, such as `Rechnung bezahlen fr um 13`. It previews the detected schedule and lets you switch off detection for the task.
+
+### Fixed
+
+- Recognize `So` and `So.` as Sunday in Telegram and the web app. A weekday with a time uses today when that time is still ahead, or the following week once it has passed.
+- Recognize phrases such as `Friday at 1pm` and `am Fr. um 13 Uhr`. Keep version numbers and invalid calendar dates in the title.
+
+See [deployment requirements](DEPLOY.md#requirements) for the PHP extensions used by date parsing.
+
 ## 2026-11-22
 
 ### Added

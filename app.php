@@ -969,20 +969,29 @@ function meta_set(string $key, string $value): void {
         ->execute([$key, $value]);
 }
 
-function parse_date_tag(string $raw): ?array {
+function task_weekdays(): array {
+    return [
+        'so' => 0, 'su' => 0, 'sunday' => 0, 'sonntag' => 0,
+        'mo' => 1, 'monday' => 1, 'montag' => 1,
+        'di' => 2, 'tue' => 2, 'tuesday' => 2, 'dienstag' => 2,
+        'mi' => 3, 'wed' => 3, 'wednesday' => 3, 'mittwoch' => 3,
+        'do' => 4, 'thu' => 4, 'thursday' => 4, 'donnerstag' => 4,
+        'fr' => 5, 'friday' => 5, 'freitag' => 5,
+        'sa' => 6, 'saturday' => 6, 'samstag' => 6,
+    ];
+}
+
+function parse_date_tag(string $raw, ?DateTimeImmutable $now = null): ?array {
     $s = mb_strtolower(trim($raw), 'UTF-8');
-    $s = preg_replace('/\bum\b/u', ' ', $s) ?? $s;
+    $s = preg_replace('/\b(?:um|at)\b/u', ' ', $s) ?? $s;
     $s = preg_replace('/\s+/u', ' ', $s) ?? $s;
     $s = trim($s);
 
     $pad = fn(int $n): string => str_pad((string) $n, 2, '0', STR_PAD_LEFT);
-    $today = new DateTime('today');
-    $addDays = function (int $n) use ($today): DateTime {
-        $d = clone $today;
-        $d->modify(($n >= 0 ? '+' : '') . $n . ' days');
-        return $d;
-    };
-    $fmt = fn(DateTime $d): string => $d->format('Y-m-d');
+    $now ??= new DateTimeImmutable();
+    $today = $now->setTime(0, 0);
+    $addDays = fn(int $n): DateTimeImmutable => $today->modify("+$n days");
+    $fmt = fn(DateTimeImmutable $d): string => $d->format('Y-m-d');
 
     $h = null;
     $m = 0;
@@ -996,9 +1005,10 @@ function parse_date_tag(string $raw): ?array {
     ];
     foreach ($named as $hour => $words) {
         foreach ($words as $w) {
-            if (mb_strpos($s, $w) !== false) {
+            $pattern = '/(?<![\p{L}\p{N}_])' . preg_quote($w, '/') . '(?![\p{L}\p{N}_])/u';
+            if (preg_match($pattern, $s)) {
                 $h = $hour;
-                $s = trim(preg_replace('/' . preg_quote($w, '/') . '/u', ' ', $s, 1) ?? $s);
+                $s = trim(preg_replace($pattern, ' ', $s, 1) ?? $s);
                 $s = trim(preg_replace('/\s+/u', ' ', $s) ?? $s);
                 break 2;
             }
@@ -1012,6 +1022,7 @@ function parse_date_tag(string $raw): ?array {
             $s = trim(str_replace($match[0], ' ', $s));
         } elseif (preg_match('/\b(\d{1,2})\s*(am|pm)\b/', $s, $match)) {
             $h = (int) $match[1];
+            if ($h < 1 || $h > 12) return null;
             if ($match[2] === 'pm' && $h < 12) $h += 12;
             if ($match[2] === 'am' && $h === 12) $h = 0;
             $s = trim(str_replace($match[0], ' ', $s));
@@ -1022,15 +1033,9 @@ function parse_date_tag(string $raw): ?array {
     }
 
     $dateStr = '';
-    $dow = [
-        'su' => 0, 'sunday' => 0, 'sonntag' => 0,
-        'mo' => 1, 'monday' => 1, 'montag' => 1,
-        'di' => 2, 'tue' => 2, 'tuesday' => 2, 'dienstag' => 2,
-        'mi' => 3, 'wed' => 3, 'wednesday' => 3, 'mittwoch' => 3,
-        'do' => 4, 'thu' => 4, 'thursday' => 4, 'donnerstag' => 4,
-        'fr' => 5, 'friday' => 5, 'freitag' => 5,
-        'sa' => 6, 'saturday' => 6, 'samstag' => 6,
-    ];
+    $dow = task_weekdays();
+    $weekday_pattern = '/(?:^|(?<=\s))(' . implode('|', array_keys($dow)) . ')\.?(?=\s|$)/u';
+    $same_weekday = false;
 
     if (str_contains($s, 'übermorgen') || str_contains($s, 'uebermorgen') || preg_match('/\bday after tomorrow\b/', $s)) {
         $dateStr = $fmt($addDays(2));
@@ -1045,20 +1050,26 @@ function parse_date_tag(string $raw): ?array {
         $toMon = (1 - (int) $today->format('w') + 7) % 7 ?: 7;
         $dateStr = $fmt($addDays($toMon));
         $s = trim(str_replace(['next week', 'nächste woche'], ' ', $s));
-    } elseif (preg_match('/(?:^|(?<=\s))(su|sunday|sonntag|mo|monday|montag|di|tue|tuesday|dienstag|mi|wed|wednesday|mittwoch|do|thu|thursday|donnerstag|fr|friday|freitag|sa|saturday|samstag)(?=\s|$)/u', $s, $match)) {
+    } elseif (preg_match($weekday_pattern, $s, $match)) {
         $want = $dow[$match[1]];
-        $diff = ($want - (int) $today->format('w') + 7) % 7 ?: 7;
-        $dateStr = $fmt($addDays($diff));
+        $diff = ($want - (int) $today->format('w') + 7) % 7;
+        $same_weekday = $diff === 0;
+        $dateStr = $fmt($addDays($diff ?: 7));
         $s = trim(str_replace($match[0], ' ', $s));
-    } elseif (preg_match('/(\d{1,2})\.(\d{1,2})\.(\d{4})?/', $s, $match)) {
+    } elseif (preg_match('/(?<!\S)(\d{1,2})\.(\d{1,2})\.(\d{4})?(?!\S)/', $s, $match)) {
         $y = !empty($match[3]) ? (int) $match[3] : (int) $today->format('Y');
+        if (!checkdate((int) $match[2], (int) $match[1], $y)) return null;
         $dateStr = sprintf('%04d-%02d-%02d', $y, (int) $match[2], (int) $match[1]);
         $s = trim(str_replace($match[0], ' ', $s));
-    } elseif (preg_match('/(\d{4})-(\d{2})-(\d{2})/', $s, $match)) {
+    } elseif (preg_match('/(?<!\S)(\d{4})-(\d{2})-(\d{2})(?!\S)/', $s, $match)) {
+        if (!checkdate((int) $match[2], (int) $match[3], (int) $match[1])) return null;
         $dateStr = $match[0];
         $s = trim(str_replace($match[0], ' ', $s));
     }
 
+    if ($dateStr !== '' || $h !== null) {
+        $s = preg_replace('/\b(?:am|on)\b/u', ' ', $s) ?? $s;
+    }
     $s = trim(preg_replace('/\s+/u', ' ', $s) ?? $s);
     if ($h === null && $dateStr !== '' && preg_match('/^\d{1,2}$/', $s)) {
         $n = (int) $s;
@@ -1070,6 +1081,9 @@ function parse_date_tag(string $raw): ?array {
 
     if ($h === null && $dateStr === '') return null;
     if ($h !== null && ($h > 23 || $m > 59)) return null;
+    if ($same_weekday && $h !== null && $today->setTime($h, $m) > $now) {
+        $dateStr = $fmt($today);
+    }
 
     return [
         'date' => $dateStr,
@@ -1154,15 +1168,25 @@ function extract_affix_date(string $title): array {
     return extract_end_date($title, false);
 }
 
+function schedule_from_task_title(string $title): array {
+    $parsed = extract_affix_date($title);
+    if ($parsed['title'] === '') return ['title' => $title, 'active_at' => null];
+    return [
+        'title' => $parsed['title'],
+        'active_at' => resolve_active_at($parsed['date'], $parsed['time']),
+    ];
+}
+
 function extract_end_date(string $title, bool $trailing): array {
     $empty = ['title' => $title, 'date' => '', 'time' => ''];
     $words = preg_split('/\s+/u', trim($title), -1, PREG_SPLIT_NO_EMPTY);
     if (!$words) return $empty;
-    $max = min(4, count($words));
+    $max = min(6, count($words));
     for ($n = $max; $n >= 1; $n--) {
         $chunk = $trailing
             ? implode(' ', array_slice($words, -$n))
             : implode(' ', array_slice($words, 0, $n));
+        if (preg_match('/(?:^|\s)(?:um|at|on)$/iu', $chunk)) continue;
         $parsed = parse_date_tag($chunk);
         if (!$parsed) continue;
         if (trim((string) ($parsed['rest'] ?? '')) !== '') continue;
@@ -1170,6 +1194,9 @@ function extract_end_date(string $title, bool $trailing): array {
         $rest = $trailing
             ? array_slice($words, 0, -$n)
             : array_slice($words, $n);
+        $adjacent = $trailing ? end($rest) : ($rest[0] ?? '');
+        // Avoid extracting just the day when an adjacent clock expression is incomplete or invalid.
+        if ($parsed['time'] === '' && preg_match('/^(?:um|at|\d{1,2}:\d{1,2})$/iu', (string) $adjacent)) continue;
         return [
             'title' => trim(implode(' ', $rest)),
             'date'  => $parsed['date'],
@@ -1182,7 +1209,7 @@ function extract_end_date(string $title, bool $trailing): array {
 function is_bare_weekday_phrase(string $raw, array $parsed): bool {
     if (($parsed['time'] ?? '') !== '') return false;
     $s = mb_strtolower(trim($raw), 'UTF-8');
-    return (bool) preg_match('/^(su|sunday|sonntag|mo|monday|montag|di|tue|tuesday|dienstag|mi|wed|wednesday|mittwoch|do|thu|thursday|donnerstag|fr|friday|freitag|sa|saturday|samstag)$/u', $s);
+    return isset(task_weekdays()[rtrim($s, '.')]);
 }
 
 function normalize_display_name(string $s): string|false|null {

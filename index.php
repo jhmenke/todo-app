@@ -215,6 +215,15 @@ function render_schedule_choices(string $dateRef): void {
                             </div>
                         </div>
 
+                        <div class="smart-schedule" x-show="modal==='create' && !form.active_date && !form.active_time">
+                            <label>
+                                <input type="checkbox" x-model="smartSchedule">
+                                <span x-text="t('form.smart_schedule')"></span>
+                            </label>
+                            <span class="smart-schedule-preview" role="status"
+                                x-text="smartSchedulePreview ? t('form.detected_schedule', {when: formatDateShort(smartSchedulePreview)}) : ''"></span>
+                        </div>
+
                         <!-- Pending share chips -->
                         <div x-show="form.share_emails.length > 0" class="flex flex-wrap gap-1.5 mt-2">
                             <template x-for="email in form.share_emails" :key="email">
@@ -228,8 +237,7 @@ function render_schedule_choices(string $dateRef): void {
                         </div>
 
                         <p class="text-xs muted-text mt-1.5" x-show="!quickCreate">
-                            <code>&lt;morgen 9 Uhr&gt;</code>
-                            <code>&lt;friday 18:00&gt;</code>
+                            <code x-text="t(modal==='create' ? 'form.smart_schedule_example' : 'form.date_tag_example')"></code>
                             <code>+Peter</code> <span x-text="t('form.hint_share')"></span>
                             · <code>#Tag</code>
                             · <code>p1</code>

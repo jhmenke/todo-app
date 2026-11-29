@@ -841,6 +841,17 @@ button.detail-chip:hover:not(:disabled) { border-color: var(--accent); }
 }
 .schedule-fields { margin-top: 8px; }
 .schedule-fields > .btn-ghost { margin-top: 4px; }
+.smart-schedule {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    margin-top: 6px;
+    font-size: .85rem;
+    color: var(--muted);
+}
+.smart-schedule label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.smart-schedule-preview { color: var(--accent-ink); }
 .inline-actions, .task-editor-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 .comment-composer { margin-bottom: 0; }
 .comment-composer textarea { resize: vertical; }

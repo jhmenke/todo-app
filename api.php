@@ -42,6 +42,7 @@ $body = json_in();
 match ($action) {
     'todos'           => get_todos($uid),
     'todo'            => get_todo($uid),
+    'preview_todo_schedule' => preview_todo_schedule($body),
     'create_todo'     => create_todo($uid, $body),
     'update_todo'     => update_todo($uid, $body),
     'delete_todo'     => delete_todo($uid, $body),
@@ -165,11 +166,19 @@ function get_todo(int $uid): never {
     json_out($todo);
 }
 
+function preview_todo_schedule(array $b): never {
+    $title = $b['title'] ?? '';
+    if (!is_string($title)) json_out(['error' => t('error.title_required')], 422);
+    $schedule = schedule_from_task_title(trim($title));
+    json_out(['active_at' => $schedule['active_at']]);
+}
+
 function create_todo(int $uid, array $b): never {
     $title = trim($b['title'] ?? '');
     if ($title === '') json_out(['error' => t('error.title_required')], 422);
 
-    $active_at      = parse_datetime($b['active_at'] ?? '');
+    $requested_date = $b['active_at'] ?? '';
+    $active_at      = parse_datetime($requested_date);
     $recur_type     = in_array($b['recur_type'] ?? '', ['daily','weekly','monthly','custom']) ? $b['recur_type'] : null;
     $recur_interval = max(1, (int)($b['recur_interval'] ?? 1));
     $recur_days     = ($recur_type === 'weekly' && !empty($b['recur_days'])) ? json_encode($b['recur_days']) : null;
@@ -184,6 +193,10 @@ function create_todo(int $uid, array $b): never {
         if (!empty($parent['parent_id'])) json_out(['error' => t('error.nest')], 422);
         $recur_type = $recur_days = $recur_ends_at = $recur_parent = null;
         $recur_interval = 1;
+    } elseif ($requested_date === '' && ($b['smart_schedule'] ?? false) === true) {
+        $schedule = schedule_from_task_title($title);
+        $title = $schedule['title'];
+        $active_at = $schedule['active_at'];
     }
 
     $stmt = db()->prepare('INSERT INTO todos (user_id,title,active_at,recur_type,recur_interval,recur_days,recur_ends_at,recur_parent_id,priority,parent_id) VALUES (?,?,?,?,?,?,?,?,?,?)');

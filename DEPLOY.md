@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- PHP 8.1+ with extensions: `pdo_sqlite`, `openssl` (for SMTP TLS and Telegram HTTPS)
+- PHP 8.1+ with extensions: `pdo_sqlite`, `mbstring`, and `openssl` (for SMTP TLS and Telegram HTTPS)
 - Apache or nginx
 - Cron access on the server (CLI `php`)
 

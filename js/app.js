@@ -29,12 +29,12 @@ function formatFixedDate(d, withTime = true) {
 // ── Datetime tag parser ─────────────────────────────────────────
 // Parses the content inside <...> into { date: 'YYYY-MM-DD', time: 'HH:MM' }
 // Returns null if nothing recognisable is found.
-function parseDateTag(raw) {
+function parseDateTag(raw, now = new Date()) {
     let s = raw.trim().toLowerCase();
     s = s.replace(/\bum\b/g, ' ').replace(/\s+/g, ' ').trim(); // strip German "at"
 
     const pad     = n => String(n).padStart(2, '0');
-    const today   = new Date(); today.setHours(0, 0, 0, 0);
+    const today   = new Date(now); today.setHours(0, 0, 0, 0);
     const addDays = n => { const d = new Date(today); d.setDate(d.getDate() + n); return d; };
     const fmt     = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
 
@@ -75,8 +75,9 @@ function parseDateTag(raw) {
 
     // ── 3. Day / date (most specific first) ─────────────────────
     let dateStr = '';
+    let sameWeekday = false;
     const DOW = {
-        su: 0, sunday: 0, sonntag: 0,
+        so: 0, su: 0, sunday: 0, sonntag: 0,
         mo: 1, monday: 1, montag: 1,
         di: 2, tue: 2, tuesday: 2, dienstag: 2,
         mi: 3, wed: 3, wednesday: 3, mittwoch: 3,
@@ -84,6 +85,7 @@ function parseDateTag(raw) {
         fr: 5, friday: 5, freitag: 5,
         sa: 6, saturday: 6, samstag: 6,
     };
+    const weekdays = new RegExp('(?:^|(?<=\\s))(' + Object.keys(DOW).join('|') + ')\\.?(?=\\s|$)');
 
     if (s.includes('übermorgen') || s.includes('uebermorgen') || /\bday after tomorrow\b/.test(s)) {
         dateStr = fmt(addDays(2));
@@ -97,8 +99,10 @@ function parseDateTag(raw) {
     } else if (/\bnext week\b/.test(s) || s.includes('nächste woche')) {
         dateStr = fmt(addDays((1 - today.getDay() + 7) % 7 || 7)); // next Monday
         s = s.replace(/\bnext week\b/, ' ').replace('nächste woche', ' ');
-    } else if (match = s.match(/(?:^|(?<=\s))(su|sunday|sonntag|mo|monday|montag|di|tue|tuesday|dienstag|mi|wed|wednesday|mittwoch|do|thu|thursday|donnerstag|fr|friday|freitag|sa|saturday|samstag)(?=\s|$)/)) {
-        dateStr = fmt(addDays((DOW[match[1]] - today.getDay() + 7) % 7 || 7));
+    } else if (match = s.match(weekdays)) {
+        const daysAhead = (DOW[match[1]] - today.getDay() + 7) % 7;
+        sameWeekday = daysAhead === 0;
+        dateStr = fmt(addDays(daysAhead || 7));
         s = s.replace(match[0], ' ');
     } else if (match = s.match(/(\d{1,2})\.(\d{1,2})\.(\d{4})?/)) {
         const y = match[3] ? parseInt(match[3]) : today.getFullYear();
@@ -118,6 +122,11 @@ function parseDateTag(raw) {
 
     if (h === null && !dateStr) return null;
     if (h !== null && (h > 23 || m > 59)) return null;
+    if (sameWeekday && h !== null) {
+        const candidate = new Date(today);
+        candidate.setHours(h, m, 0, 0);
+        if (candidate > now) dateStr = fmt(today);
+    }
 
     return { date: dateStr, time: h !== null ? `${pad(h)}:${pad(m)}` : '' };
 }
@@ -172,6 +181,10 @@ function todoApp() {
         modal:         null,   // null | 'create' | todo (for edit)
         quickCreate:   false,
         showDateFields: false,
+        smartSchedule: true,
+        smartSchedulePreview: null,
+        smartScheduleTimer: null,
+        smartScheduleReq: 0,
         form:          { title: '', active_date: '', active_time: '', tag_ids: [], recur_type: '', recur_interval: 1, recur_days: [], recur_ends_at: '', share_emails: [], priority: 4 },
         newSubtask:    '',
         formError:     '',
@@ -233,6 +246,7 @@ function todoApp() {
             if (s.locale)             this.settingsLocale      = s.locale;
             if (s.display_name != null) this.settingsDisplayName = s.display_name;
             this.applyAccountStatus(s);
+            this.$watch('smartScheduleTitle()', title => this.previewSmartSchedule(title));
             this.$watch('showSettings', open => {
                 if (open) {
                     this.refreshTelegramStatus().then(() => {
@@ -493,6 +507,7 @@ function todoApp() {
             this.showTagForm   = false;
             this.clearShareDropdown();
             this.showDateFields = false;
+            this.smartSchedule = true;
             this.quickCreate   = true;
             this.modal         = 'create';
         },
@@ -539,6 +554,31 @@ function todoApp() {
         clearSchedule() {
             this.form.active_date = '';
             this.form.active_time = '';
+            if (this.modal === 'create') this.smartSchedule = false;
+        },
+
+        canParseScheduleFromTitle() {
+            return this.modal === 'create' && this.smartSchedule && !this.form.active_date && !this.form.active_time;
+        },
+
+        smartScheduleTitle() {
+            return this.canParseScheduleFromTitle() ? this.form.title.trim() : '';
+        },
+
+        previewSmartSchedule(title) {
+            if (this.smartScheduleTimer !== null) clearTimeout(this.smartScheduleTimer);
+            this.smartScheduleTimer = null;
+            this.smartSchedulePreview = null;
+            const req = ++this.smartScheduleReq;
+            if (!title) return;
+
+            this.smartScheduleTimer = setTimeout(async () => {
+                this.smartScheduleTimer = null;
+                const result = await this.api('POST', 'preview_todo_schedule', { title });
+                if (req === this.smartScheduleReq && title === this.smartScheduleTitle()) {
+                    this.smartSchedulePreview = result.active_at ?? null;
+                }
+            }, 250);
         },
 
         scheduleChoiceLabel() {
@@ -571,6 +611,7 @@ function todoApp() {
             try {
                 const payload = { ...this.form };
                 payload.active_at = this.resolveActiveAt(payload.active_date, payload.active_time);
+                if (this.canParseScheduleFromTitle()) payload.smart_schedule = true;
                 delete payload.active_date;
                 delete payload.active_time;
                 delete payload.share_emails;

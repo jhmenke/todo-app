@@ -981,6 +981,8 @@ function task_weekdays(): array {
     ];
 }
 
+const TASK_DOTTED_DATE = '(\d{1,2})\.(\d{1,2})(?:\.(\d{4}|\d{2})?)?';
+
 function parse_date_tag(string $raw, ?DateTimeImmutable $now = null): ?array {
     $s = mb_strtolower(trim($raw), 'UTF-8');
     $s = preg_replace('/\b(?:um|at)\b/u', ' ', $s) ?? $s;
@@ -1016,7 +1018,7 @@ function parse_date_tag(string $raw, ?DateTimeImmutable $now = null): ?array {
     }
 
     if ($h === null) {
-        if (preg_match('/\b(\d{1,2}):(\d{2})\b/', $s, $match)) {
+        if (preg_match('/\b(\d{1,2}):(\d{2})\b(?:\s+uhr\b)?/u', $s, $match)) {
             $h = (int) $match[1];
             $m = (int) $match[2];
             $s = trim(str_replace($match[0], ' ', $s));
@@ -1056,8 +1058,10 @@ function parse_date_tag(string $raw, ?DateTimeImmutable $now = null): ?array {
         $same_weekday = $diff === 0;
         $dateStr = $fmt($addDays($diff ?: 7));
         $s = trim(str_replace($match[0], ' ', $s));
-    } elseif (preg_match('/(?<!\S)(\d{1,2})\.(\d{1,2})\.(\d{4})?(?!\S)/', $s, $match)) {
-        $y = !empty($match[3]) ? (int) $match[3] : (int) $today->format('Y');
+    } elseif (preg_match('/(?<!\S)' . TASK_DOTTED_DATE . '(?!\S)/', $s, $match)) {
+        $year = $match[3] ?? '';
+        $y = $year === '' ? (int) $today->format('Y') : (int) $year;
+        if (strlen($year) === 2) $y += 2000;
         if (!checkdate((int) $match[2], (int) $match[1], $y)) return null;
         $dateStr = sprintf('%04d-%02d-%02d', $y, (int) $match[2], (int) $match[1]);
         $s = trim(str_replace($match[0], ' ', $s));
@@ -1191,12 +1195,26 @@ function extract_end_date(string $title, bool $trailing): array {
         if (!$parsed) continue;
         if (trim((string) ($parsed['rest'] ?? '')) !== '') continue;
         if (is_bare_weekday_phrase($chunk, $parsed)) continue;
+        // A bare number such as 5.12 can be a decimal. Look for a date marker or time.
+        if ($parsed['time'] === '' && preg_match('/^\d{1,2}\.\d{1,2}$/D', $chunk)) continue;
         $rest = $trailing
             ? array_slice($words, 0, -$n)
             : array_slice($words, $n);
         $adjacent = $trailing ? end($rest) : ($rest[0] ?? '');
-        // Avoid extracting just the day when an adjacent clock expression is incomplete or invalid.
-        if ($parsed['time'] === '' && preg_match('/^(?:um|at|\d{1,2}:\d{1,2})$/iu', (string) $adjacent)) continue;
+        if ($trailing && preg_match('/^\d{1,2}\.\d{1,2}\.\d{2}(?:\s|$)/', $chunk)
+            && in_array(mb_strtolower((string) $adjacent, 'UTF-8'), ['version', 'v'], true)) {
+            continue;
+        }
+        // Keep invalid date/time phrases together instead of scheduling only one part.
+        $boundary = implode(' ', $trailing ? array_slice($rest, -2) : array_slice($rest, 0, 2));
+        if ($parsed['time'] === '' && (preg_match('/^(?:um|at|\d{1,2}:\d{1,2})$/iu', (string) $adjacent)
+            || preg_match('/(?:^|\s)\d{1,2}\s*(?:uhr|am|pm)\b/iu', $boundary))) continue;
+        if ($parsed['date'] === '') {
+            $date_boundary = $trailing
+                ? '/(?:^|\s)' . TASK_DOTTED_DATE . '(?:\s+(?:um|at|am|on))?$/iu'
+                : '/^(?:(?:um|at|am|on)\s+)?' . TASK_DOTTED_DATE . '(?=\s|$)/iu';
+            if (preg_match($date_boundary, $boundary)) continue;
+        }
         return [
             'title' => trim(implode(' ', $rest)),
             'date'  => $parsed['date'],

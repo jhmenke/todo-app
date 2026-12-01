@@ -7,6 +7,7 @@ $upcoming = static fn(string $day, int $hour): string =>
 $friday = $upcoming('Friday', 13);
 $sunday = $upcoming('Sunday', 12);
 $tomorrow = $now->modify('+1 day')->format('Y-m-d');
+$december5 = $now->format('Y') . '-12-05';
 
 foreach ([
     ['Rechnung bezahlen fr um 13', 'Rechnung bezahlen', "$friday 13:00:00"],
@@ -18,7 +19,20 @@ foreach ([
     ['Tomorrow at 9 am call the dentist', 'call the dentist', "$tomorrow 09:00:00"],
     ['Bügeln morgen früh', 'Bügeln', "$tomorrow 08:00:00"],
     ['Abgabe 28.02.2026', 'Abgabe', '2026-02-28 09:00:00'],
+    ['1.8.27 bald führerschein tauschen', 'bald führerschein tauschen', '2027-08-01 09:00:00'],
+    ['Führerschein tauschen 01.08.27 um 13', 'Führerschein tauschen', '2027-08-01 13:00:00'],
+    ['Abholung 5.12 10:00', 'Abholung', "$december5 10:00:00"],
+    ['5.12. 10:00 Abholung', 'Abholung', "$december5 10:00:00"],
+    ['Abholung 5.12 10 Uhr', 'Abholung', "$december5 10:00:00"],
+    ['am 5.12. um 10:00 Uhr Abholung', 'Abholung', "$december5 10:00:00"],
+    ['Abholung am 5.12 um 10', 'Abholung', "$december5 10:00:00"],
+    ['Abholung 31.11. um 10:00', 'Abholung 31.11. um 10:00', null],
+    ['5.12. 25 Uhr Abholung', '5.12. 25 Uhr Abholung', null],
+    ['Preis 5.12', 'Preis 5.12', null],
+    ['Abgabe 29.2.28', 'Abgabe', '2028-02-29 09:00:00'],
+    ['Abgabe 29.2.27', 'Abgabe 29.2.27', null],
     ['Review version 2.3.4', 'Review version 2.3.4', null],
+    ['Review version 1.8.27', 'Review version 1.8.27', null],
     ['Buy supplies 29.02.2026', 'Buy supplies 29.02.2026', null],
     ['morgen um 25:99 Zahnarzt', 'morgen um 25:99 Zahnarzt', null],
     ['Frühstück vorbereiten', 'Frühstück vorbereiten', null],
@@ -44,6 +58,16 @@ foreach (['11:00' => '2026-11-29', '12:00' => '2026-12-06', '13:00' => '2026-12-
 $sundayTask = parse_todo_text('So um 12 Pfanne Bilder machen');
 if ($sundayTask['title'] !== 'Pfanne Bilder machen' || $sundayTask['date'] !== $sunday || $sundayTask['time'] !== '12:00') {
     throw new RuntimeException('Telegram must extract the Sunday and time from the task.');
+}
+
+$licenseTask = parse_todo_text('1.8.27 bald führerschein tauschen');
+if ($licenseTask['title'] !== 'bald führerschein tauschen' || $licenseTask['date'] !== '2027-08-01' || $licenseTask['time'] !== '') {
+    throw new RuntimeException('Telegram must extract a date with a two-digit year.');
+}
+
+$pickup = parse_todo_text('Abholung 5.12 10 Uhr #Privat');
+if ($pickup['title'] !== 'Abholung' || $pickup['date'] !== $december5 || $pickup['time'] !== '10:00' || $pickup['tags'] !== ['Privat']) {
+    throw new RuntimeException('Telegram must use the full day, month, and time.');
 }
 
 $telegram = parse_todo_text('Rechnung bezahlen fr um 13 #Haushalt +Peter p1');

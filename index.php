@@ -32,6 +32,69 @@ function render_schedule_choices(string $dateRef): void {
     <?php
 }
 
+function render_task_title_editor(string $fieldId, bool $focusOnOpen = false): void {
+    ?>
+    <div data-title-editor>
+        <label for="<?= h($fieldId) ?>" class="block text-sm font-medium mb-1" :class="{ 'sr-only': quickCreate }" x-text="t('form.title')"></label>
+        <div class="relative">
+            <input type="text" id="<?= h($fieldId) ?>" x-model="form.title" :placeholder="t('form.title_placeholder')"
+                <?php if ($focusOnOpen): ?>x-init="$nextTick(() => $el.focus())"<?php endif; ?>
+                class="w-full"
+                @input="parseTagsInTitle()"
+                @keydown.escape="clearTitleSuggestions()"
+                @keydown="onTitleKeydown($event)">
+
+            <!-- User share dropdown (appears when typing <+) -->
+            <div x-show="shareDropdown.length > 0"
+                 class="absolute top-full left-0 right-0 z-20 mt-1 bg-[var(--surface)] border rounded-xl shadow-lg overflow-hidden" style="border-color:var(--line)">
+                <template x-for="(u, i) in shareDropdown" :key="u.id">
+                    <button type="button" @click="selectShareUser(userLabel(u)); $el.closest('[data-title-editor]').querySelector('input[type=text]').focus()"
+                        :class="i === shareDropdownIndex ? 'bg-accent-soft' : 'hover:bg-accent-soft'"
+                        class="w-full flex items-center gap-2.5 px-3 py-2 text-sm transition-colors text-left">
+                        <span class="avatar" x-text="userLabel(u).charAt(0).toUpperCase()"></span>
+                        <span x-text="userLabel(u)"></span>
+                    </button>
+                </template>
+            </div>
+
+            <!-- Tag dropdown (appears when typing #) -->
+            <div x-show="tagDropdown.length > 0"
+                 class="absolute top-full left-0 right-0 z-20 mt-1 bg-[var(--surface)] border rounded-xl shadow-lg overflow-hidden" style="border-color:var(--line)">
+                <template x-for="(tag, i) in tagDropdown" :key="tag.id">
+                    <button type="button" @click="selectTag(tag.id); $el.closest('[data-title-editor]').querySelector('input[type=text]').focus()"
+                        :class="i === tagDropdownIndex ? 'bg-accent-soft' : 'hover:bg-accent-soft'"
+                        class="w-full flex items-center gap-2.5 px-3 py-2 text-sm transition-colors text-left">
+                        <span class="w-3 h-3 rounded-full flex-shrink-0" :style="`background:${tag.color}`"></span>
+                        <span x-text="tag.name"></span>
+                    </button>
+                </template>
+            </div>
+        </div>
+
+        <div class="smart-schedule" x-show="!hasScheduleOverride() || titleSchedulePreview()">
+            <label x-show="!hasScheduleOverride()">
+                <input type="checkbox" x-model="smartSchedule">
+                <span x-text="t('form.smart_schedule')"></span>
+            </label>
+            <span class="smart-schedule-preview" role="status"
+                x-text="titleSchedulePreview()"></span>
+        </div>
+
+        <!-- Pending share chips -->
+        <div x-show="form.share_emails.length > 0" class="flex flex-wrap gap-1.5 mt-2">
+            <template x-for="email in form.share_emails" :key="email">
+                <span class="inline-flex items-center gap-1 bg-accent-soft text-accent-dark text-xs px-2 py-1 rounded-full font-medium">
+                    <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
+                    <span x-text="email"></span>
+                    <button type="button" @click="form.share_emails = form.share_emails.filter(e => e !== email)"
+                        class="ml-0.5 text-accent hover:danger-text transition-colors leading-none">×</button>
+                </span>
+            </template>
+        </div>
+    </div>
+    <?php
+}
+
 ?><!DOCTYPE html>
 <html lang="<?= h(current_locale()) ?>">
 <head>
@@ -177,64 +240,8 @@ function render_schedule_choices(string $dateRef): void {
                 <div class="task-editor-content">
                     <p role="alert" x-show="formError" class="danger-text text-sm" x-text="formError"></p>
 
-                    <!-- Title -->
                     <div>
-                        <label for="task-form-title" class="block text-sm font-medium mb-1" :class="{ 'sr-only': quickCreate }" x-text="t('form.title')"></label>
-                        <div class="relative">
-                            <input type="text" id="task-form-title" x-model="form.title" :placeholder="t('form.title_placeholder')"
-                                x-init="$nextTick(() => $el.focus())"
-                                class="w-full"
-                                @input="parseTagsInTitle()"
-                                @keydown.escape="clearShareDropdown(); tagDropdown = []"
-                                @keydown="onTitleKeydown($event)">
-
-                            <!-- User share dropdown (appears when typing <+) -->
-                            <div x-show="shareDropdown.length > 0"
-                                 class="absolute top-full left-0 right-0 z-20 mt-1 bg-[var(--surface)] border rounded-xl shadow-lg overflow-hidden" style="border-color:var(--line)">
-                                <template x-for="(u, i) in shareDropdown" :key="u.id">
-                                    <button type="button" @click="selectShareUser(userLabel(u))"
-                                        :class="i === shareDropdownIndex ? 'bg-accent-soft' : 'hover:bg-accent-soft'"
-                                        class="w-full flex items-center gap-2.5 px-3 py-2 text-sm transition-colors text-left">
-                                        <span class="avatar" x-text="userLabel(u).charAt(0).toUpperCase()"></span>
-                                        <span x-text="userLabel(u)"></span>
-                                    </button>
-                                </template>
-                            </div>
-
-                            <!-- Tag dropdown (appears when typing #) -->
-                            <div x-show="tagDropdown.length > 0"
-                                 class="absolute top-full left-0 right-0 z-20 mt-1 bg-[var(--surface)] border rounded-xl shadow-lg overflow-hidden" style="border-color:var(--line)">
-                                <template x-for="(tag, i) in tagDropdown" :key="tag.id">
-                                    <button type="button" @click="selectTag(tag.id)"
-                                        :class="i === tagDropdownIndex ? 'bg-accent-soft' : 'hover:bg-accent-soft'"
-                                        class="w-full flex items-center gap-2.5 px-3 py-2 text-sm transition-colors text-left">
-                                        <span class="w-3 h-3 rounded-full flex-shrink-0" :style="`background:${tag.color}`"></span>
-                                        <span x-text="tag.name"></span>
-                                    </button>
-                                </template>
-                            </div>
-                        </div>
-
-                        <div class="smart-schedule" x-show="modal==='create' && !form.active_date && !form.active_time">
-                            <label>
-                                <input type="checkbox" x-model="smartSchedule">
-                                <span x-text="t('form.smart_schedule')"></span>
-                            </label>
-                            <span class="smart-schedule-preview" role="status"
-                                x-text="smartSchedulePreview ? t('form.detected_schedule', {when: formatDateShort(smartSchedulePreview)}) : ''"></span>
-                        </div>
-
-                        <!-- Pending share chips -->
-                        <div x-show="form.share_emails.length > 0" class="flex flex-wrap gap-1.5 mt-2">
-                            <template x-for="email in form.share_emails" :key="email">
-                                <span class="inline-flex items-center gap-1 bg-accent-soft text-accent-dark text-xs px-2 py-1 rounded-full font-medium">
-                                    <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
-                                    <span x-text="email"></span>
-                                    <button type="button" @click="form.share_emails = form.share_emails.filter(e => e !== email)"
-                                        class="ml-0.5 text-accent hover:danger-text transition-colors leading-none">×</button>
-                                </span>
-                            </template>
-                        </div>
+                        <?php render_task_title_editor('task-form-title', true); ?>
 
                         <p class="text-xs muted-text mt-1.5" x-show="!quickCreate">
                             <code x-text="t(modal==='create' ? 'form.smart_schedule_example' : 'form.date_tag_example')"></code>
@@ -556,10 +563,9 @@ function render_schedule_choices(string $dateRef): void {
 
                         <form class="inline-form" x-show="editing" x-ref="inlineEdit" @submit.prevent="saveInlineEdit()">
                             <p role="alert" class="danger-text text-sm" x-show="formError" x-text="formError"></p>
-                            <label class="inline-field" data-edit-field="title" x-show="editing==='title'">
-                                <span x-text="t('form.title')"></span>
-                                <input type="text" x-model="form.title">
-                            </label>
+                            <div class="inline-field" data-edit-field="title" x-show="editing==='title'">
+                                <?php render_task_title_editor('inline-task-title'); ?>
+                            </div>
                             <div class="schedule-editor" data-edit-field="schedule" x-show="editing==='schedule'">
                                 <?php render_schedule_choices('inlineDate'); ?>
                             </div>

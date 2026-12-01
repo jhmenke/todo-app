@@ -31,7 +31,7 @@ function formatFixedDate(d, withTime = true) {
 // Returns null if nothing recognisable is found.
 function parseDateTag(raw, now = new Date()) {
     let s = raw.trim().toLowerCase();
-    s = s.replace(/\bum\b/g, ' ').replace(/\s+/g, ' ').trim(); // strip German "at"
+    s = s.replace(/\b(?:um|at)\b/g, ' ').replace(/\s+/g, ' ').trim();
 
     const pad     = n => String(n).padStart(2, '0');
     const today   = new Date(now); today.setHours(0, 0, 0, 0);
@@ -59,7 +59,7 @@ function parseDateTag(raw, now = new Date()) {
 
     // ── 2. Clock time (HH:MM | HH am/pm | HH Uhr) ───────────────
     if (h === null) {
-        if (match = s.match(/\b(\d{1,2}):(\d{2})\b/)) {
+        if (match = s.match(/\b(\d{1,2}):(\d{2})\b(?:\s+uhr\b)?/)) {
             h = parseInt(match[1]); m = parseInt(match[2]);
             s = s.replace(match[0], ' ').replace(/\s+/g, ' ').trim();
         } else if (match = s.match(/\b(\d{1,2})\s*(am|pm)\b/)) {
@@ -104,9 +104,14 @@ function parseDateTag(raw, now = new Date()) {
         sameWeekday = daysAhead === 0;
         dateStr = fmt(addDays(daysAhead || 7));
         s = s.replace(match[0], ' ');
-    } else if (match = s.match(/(\d{1,2})\.(\d{1,2})\.(\d{4})?/)) {
-        const y = match[3] ? parseInt(match[3]) : today.getFullYear();
-        dateStr = fmt(new Date(y, parseInt(match[2]) - 1, parseInt(match[1])));
+    } else if (match = s.match(/(?<!\S)(\d{1,2})\.(\d{1,2})(?:\.(\d{4}|\d{2})?)?(?!\S)/)) {
+        const [, day, month, year = ''] = match;
+        let y = year ? Number(year) : today.getFullYear();
+        if (year.length === 2) y += 2000;
+        const date = new Date(today);
+        date.setFullYear(y, Number(month) - 1, Number(day));
+        if (y < 1 || date.getMonth() + 1 !== Number(month) || date.getDate() !== Number(day)) return null;
+        dateStr = `${String(y).padStart(4, '0')}-${pad(Number(month))}-${pad(Number(day))}`;
         s = s.replace(match[0], ' ');
     } else if (match = s.match(/(\d{4})-(\d{2})-(\d{2})/)) {
         dateStr = match[0];
@@ -114,6 +119,7 @@ function parseDateTag(raw, now = new Date()) {
     }
 
     // ── 4. Bare hour only if what's left after date words is just a number
+    if (dateStr || h !== null) s = s.replace(/\b(?:am|on)\b/g, ' ');
     s = s.replace(/\s+/g, ' ').trim();
     if (h === null && dateStr && /^\d{1,2}$/.test(s)) {
         const n = parseInt(s, 10);
@@ -181,6 +187,8 @@ function todoApp() {
         modal:         null,   // null | 'create' | todo (for edit)
         quickCreate:   false,
         showDateFields: false,
+        initialTitleFields: null,
+        explicitSchedule: false,
         smartSchedule: true,
         smartSchedulePreview: null,
         smartScheduleTimer: null,
@@ -505,9 +513,8 @@ function todoApp() {
             };
             this.formError     = '';
             this.showTagForm   = false;
-            this.clearShareDropdown();
             this.showDateFields = false;
-            this.smartSchedule = true;
+            this.startTitleEdit();
             this.quickCreate   = true;
             this.modal         = 'create';
         },
@@ -531,12 +538,12 @@ function todoApp() {
             };
             this.formError     = '';
             this.showTagForm   = false;
-            this.clearShareDropdown();
+            this.startTitleEdit();
             this.quickCreate   = false;
             this.modal         = todo;
         },
         closeModal() {
-            this.clearShareDropdown();
+            this.clearTitleSuggestions();
             this.modal = null;
             this.quickCreate = false;
         },
@@ -549,20 +556,40 @@ function todoApp() {
 
         chooseScheduleDate(daysAhead) {
             this.form.active_date = this.scheduleDate(daysAhead);
+            this.explicitSchedule = true;
         },
 
         clearSchedule() {
             this.form.active_date = '';
             this.form.active_time = '';
-            if (this.modal === 'create') this.smartSchedule = false;
+            this.explicitSchedule = true;
+        },
+
+        startTitleEdit() {
+            const { title, active_date, active_time, priority, tag_ids } = this.form;
+            this.initialTitleFields = { title, active_date, active_time, priority, tag_ids: [...tag_ids] };
+            this.explicitSchedule = false;
+            this.smartSchedule = true;
+            this.clearTitleSuggestions();
+        },
+
+        titleChanged() {
+            return this.form.title.trim() !== this.initialTitleFields?.title.trim();
+        },
+
+        hasScheduleOverride() {
+            const initial = this.initialTitleFields;
+            return this.explicitSchedule || this.form.active_date !== initial?.active_date
+                || this.form.active_time !== initial?.active_time;
         },
 
         canParseScheduleFromTitle() {
-            return this.modal === 'create' && this.smartSchedule && !this.form.active_date && !this.form.active_time;
+            return (this.modal !== null || this.editing === 'title')
+                && this.smartSchedule && !this.hasScheduleOverride() && this.titleChanged();
         },
 
         smartScheduleTitle() {
-            return this.canParseScheduleFromTitle() ? this.form.title.trim() : '';
+            return this.canParseScheduleFromTitle() ? this.extractKnownTitleTags(this.form.title) : '';
         },
 
         previewSmartSchedule(title) {
@@ -589,6 +616,14 @@ function todoApp() {
             return time ? label + ' · ' + time : label;
         },
 
+        titleSchedulePreview() {
+            let at = this.canParseScheduleFromTitle() ? this.smartSchedulePreview : '';
+            if (this.editing === 'title' && this.hasScheduleOverride()) {
+                at = this.resolveActiveAt(this.form.active_date, this.form.active_time);
+            }
+            return at ? this.t('form.detected_schedule', {when: this.formatDateShort(at)}) : '';
+        },
+
         toggleFormTag(id) {
             const i = this.form.tag_ids.indexOf(id);
             if (i === -1) this.form.tag_ids.push(id);
@@ -602,7 +637,7 @@ function todoApp() {
 
         async saveForm() {
             if (this.savingForm) return;
-            if (this.modal === 'create' || this.modal?.title !== this.form.title) this.parseTagsInTitle(true);
+            if (this.titleChanged()) this.parseTagsInTitle(true);
             if (!this.form.title.trim()) { this.formError = this.t('form.title_required'); return; }
             this.savingForm = true;
             this.formError  = '';
@@ -610,7 +645,9 @@ function todoApp() {
             const recipients = [...this.form.share_emails];
             try {
                 const payload = { ...this.form };
-                payload.active_at = this.resolveActiveAt(payload.active_date, payload.active_time);
+                if (isCreate || this.hasScheduleOverride()) {
+                    payload.active_at = this.resolveActiveAt(payload.active_date, payload.active_time);
+                }
                 if (this.canParseScheduleFromTitle()) payload.smart_schedule = true;
                 delete payload.active_date;
                 delete payload.active_time;
@@ -620,21 +657,10 @@ function todoApp() {
                 const result = await this.api('POST', action, payload);
                 if (result.error) { this.formError = result.error; return; }
 
-                // Apply pending shares
-                const shareErrors = [];
-                for (const email of recipients) {
-                    const r = await this.api('POST', 'add_share', { todo_id: result.id, email });
-                    if (r.error) shareErrors.push(email);
-                }
-
+                const shareNote = await this.applyTitleShares(result.id, recipients);
                 this.closeModal();
 
-                const sharedNote = recipients.length && !shareErrors.length
-                    ? this.t('toast.shared_n', { n: recipients.length }) : '';
-                const shareFailNote = shareErrors.length
-                    ? this.t('toast.share_fail', { emails: shareErrors.join(', ') }) : '';
-
-                const savedMessage = this.t(isCreate ? 'toast.created' : 'toast.saved') + sharedNote + shareFailNote;
+                const savedMessage = this.t(isCreate ? 'toast.created' : 'toast.saved') + shareNote;
                 this.toast(savedMessage, isCreate ? 10000 : 3000, false, isCreate ? result : null);
 
                 await this.loadTodos();
@@ -642,6 +668,18 @@ function todoApp() {
             } finally {
                 this.savingForm = false;
             }
+        },
+
+        async applyTitleShares(todoId, recipients) {
+            if (!recipients.length) return '';
+            const failures = [];
+            for (const email of recipients) {
+                const result = await this.api('POST', 'add_share', { todo_id: todoId, email });
+                if (result.error) failures.push(email);
+            }
+            return failures.length
+                ? this.t('toast.share_fail', { emails: failures.join(', ') })
+                : this.t('toast.shared_n', { n: recipients.length });
         },
 
         async createInlineTag() {
@@ -722,10 +760,12 @@ function todoApp() {
                 active_time: at ? at.slice(11, 16) : '',
                 tag_ids: (todo.tags || []).map(tag => tag.id),
                 priority: todo.priority || 4,
+                share_emails: [],
             };
             this.formError = '';
             this.editing = field;
             this.showDateFields = false;
+            this.startTitleEdit();
             this.$nextTick?.(() => {
                 const input = this.$refs.inlineEdit?.querySelector('[data-edit-field="' + field + '"]');
                 const control = [...(input?.querySelectorAll('input, select, button') || [])]
@@ -735,6 +775,7 @@ function todoApp() {
         },
 
         cancelInlineEdit() {
+            if (this.editing === 'title') this.clearTitleSuggestions();
             this.editing = null;
             this.formError = '';
         },
@@ -744,8 +785,17 @@ function todoApp() {
             const field = this.editing;
             const payload = { id: this.form.id };
             if (field === 'title') {
+                if (this.titleChanged()) this.parseTagsInTitle(true);
                 if (!this.form.title.trim()) { this.formError = this.t('form.title_required'); return; }
                 payload.title = this.form.title;
+                if (this.hasScheduleOverride()) {
+                    payload.active_at = this.resolveActiveAt(this.form.active_date, this.form.active_time);
+                } else if (this.canParseScheduleFromTitle()) {
+                    payload.smart_schedule = true;
+                }
+                const addedTags = this.form.tag_ids.filter(id => !this.initialTitleFields.tag_ids.includes(id));
+                if (addedTags.length) payload.add_tag_ids = addedTags;
+                if (this.form.priority !== this.initialTitleFields.priority) payload.priority = this.form.priority;
             } else if (field === 'schedule') {
                 payload.active_at = this.resolveActiveAt(this.form.active_date, this.form.active_time);
             } else if (field === 'tags') {
@@ -754,10 +804,12 @@ function todoApp() {
                 payload.priority = Number(this.form.priority);
             }
             const req = this.drawerReq;
+            const recipients = field === 'title' ? [...this.form.share_emails] : [];
             this.savingForm = true;
             this.formError = '';
             try {
                 const result = await this.api('POST', 'update_todo', payload);
+                const shareNote = result.error ? '' : await this.applyTitleShares(result.id, recipients);
                 if (req !== this.drawerReq) {
                     if (!result.error) await this.loadTodos(true);
                     return;
@@ -766,10 +818,14 @@ function todoApp() {
                 this.drawerRefreshReq++;
                 this.drawerRefreshError = false;
                 this.drawer = result;
-                this.editing = null;
+                this.cancelInlineEdit();
                 this.$nextTick?.(() => this.$refs.inlineEditTrigger?.focus());
                 await this.loadTodos();
-                this.toast(this.t('toast.saved'));
+                if (req === this.drawerReq && recipients.length) {
+                    const shares = await this.api('GET', 'shares', null, { todo_id: result.id });
+                    if (req === this.drawerReq && Array.isArray(shares)) this.shares = shares;
+                }
+                this.toast(this.t('toast.saved') + shareNote);
             } finally {
                 this.savingForm = false;
             }
@@ -1198,6 +1254,7 @@ function todoApp() {
                 } else {
                     const parsed = parseDateTag(inner);
                     if (parsed) {
+                        this.explicitSchedule = true;
                         if (parsed.date) this.form.active_date = parsed.date;
                         if (parsed.time) this.form.active_time = parsed.time;
                         newTitle = newTitle.replace(match[0], '').replace(/  +/g, ' ').trim();
@@ -1219,11 +1276,32 @@ function todoApp() {
             if (newTitle !== this.form.title && this.form.share_emails.length) {
                 newTitle = newTitle.replace(/  +/g, ' ').trim();
             }
+            if (commit) {
+                newTitle = this.extractKnownTitleTags(newTitle, id => {
+                    if (!this.form.tag_ids.includes(id)) this.form.tag_ids.push(id);
+                });
+            }
 
             if (newTitle !== this.form.title) this.form.title = newTitle;
             if (!commit) this.updateShareDropdown();
             else this.clearShareDropdown();
             this.updateTagDropdown();
+        },
+
+        extractKnownTitleTags(title, assign) {
+            return title.replace(/(?:^|\s+)#([^\s#]+)/g, (token, name) => {
+                const normalizedName = name.toLowerCase();
+                const tag = this.tags.find(tag => tag.name.toLowerCase() === normalizedName);
+                if (!tag) return token;
+                assign?.(tag.id);
+                return '';
+            }).trim();
+        },
+
+        clearTitleSuggestions() {
+            this.clearShareDropdown();
+            this.tagDropdown = [];
+            this.tagDropdownIndex = -1;
         },
 
         clearShareDropdown() {
@@ -1256,7 +1334,7 @@ function todoApp() {
             this.shareDropdownNav(e);
             if (e.key === 'Enter' && !e.defaultPrevented) {
                 e.preventDefault();
-                if (!e.repeat) return this.saveForm();
+                if (!e.repeat) return this.editing === 'title' ? this.saveInlineEdit() : this.saveForm();
             }
         },
 
@@ -1287,20 +1365,22 @@ function todoApp() {
 
         // Show tag dropdown when title contains an incomplete #tagname (no space after)
         updateTagDropdown() {
-            const m = this.form.title.match(/#([^\s#]*)$/);
+            const m = this.form.title.match(/(?:^|\s)#([^\s#]*)$/);
             if (m !== null) {
                 const q = m[1].toLowerCase();
                 this.tagDropdown = this.tags.filter(t =>
                     t.name.toLowerCase().includes(q)
                 );
+                const exact = this.tagDropdown.findIndex(tag => tag.name.toLowerCase() === q);
+                this.tagDropdownIndex = this.tagDropdown.length ? Math.max(0, exact) : -1;
             } else {
                 this.tagDropdown = [];
+                this.tagDropdownIndex = -1;
             }
-            this.tagDropdownIndex = this.tagDropdown.length ? 0 : -1;
         },
 
         selectTag(tagId) {
-            this.form.title = this.form.title.replace(/#[^\s#]*$/, '').replace(/\s+/g, ' ').trim();
+            this.form.title = this.form.title.replace(/(?:^|\s)#([^\s#]*)$/, '').trim();
             if (!this.form.tag_ids.includes(tagId)) {
                 this.form.tag_ids.push(tagId);
             }

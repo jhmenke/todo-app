@@ -110,6 +110,96 @@ test('bracket date tags recognize So as the next occurrence of Sunday at the spe
     }
 });
 
+test('bracket date tags expand two-digit years and validate calendar dates', () => {
+    const parseDateTag = runInNewContext(`${source}\nparseDateTag;`);
+    const now = new Date(2026, 10, 30);
+    assert.equal(parseDateTag('1.8.27', now).date, '2027-08-01');
+    assert.equal(parseDateTag('1.8.', now).date, '2026-08-01');
+    assert.equal(parseDateTag('29.2.28', now).date, '2028-02-29');
+    assert.equal(parseDateTag('29.2.27', now), null);
+    assert.equal(parseDateTag('2.3.4', now), null);
+});
+
+test('bracket date tags recognize day.month and German clock formats', () => {
+    const parseDateTag = runInNewContext(`${source}\nparseDateTag;`);
+    const now = new Date(2026, 11, 1);
+    for (const phrase of ['5.12 10:00', '5.12. 10:00', '5.12 10 Uhr', 'am 5.12. um 10:00 Uhr', 'am 5.12 um 10']) {
+        const {date, time} = parseDateTag(phrase, now);
+        assert.equal(date, '2026-12-05', phrase);
+        assert.equal(time, '10:00', phrase);
+    }
+});
+
+function startExistingEdit(app, inline, fields = {}) {
+    const todo = {
+        id: 7, title: 'Führerschein tauschen', active_at: '2026-12-03 14:30:00',
+        tags: [{ id: 2, name: 'Privat' }], is_owner: true, ...fields,
+    };
+    app.tags = [...todo.tags, {id: 5, name: 'Projekt'}];
+    app.drawer = todo;
+    if (inline) app.beginInlineEdit('title');
+    else app.openEdit(todo);
+}
+
+for (const inline of [true, false]) {
+    test(`an explicit date and known #tag save through the ${inline ? 'inline editor' : 'edit dialog'}`, async () => {
+        const app = createApp();
+        startExistingEdit(app, inline);
+        app.form.title = 'Termin im Amt <1.8.27 13:15> #projekt';
+        app.parseTagsInTitle();
+        app.api = async (method, action, payload) => {
+            assert.equal(action, 'update_todo');
+            assert.equal(payload.title, 'Termin im Amt');
+            assert.equal(payload.active_at, '2027-08-01 13:15:00');
+            assert.equal(payload.smart_schedule, undefined);
+            if (inline) assert.deepEqual(Array.from(payload.add_tag_ids), [5]);
+            else assert.deepEqual(Array.from(payload.tag_ids), [2, 5]);
+            return { id: 7, ...payload };
+        };
+        await (inline ? app.saveInlineEdit() : app.saveForm());
+    });
+
+    test(`natural dates replace an inherited schedule through the ${inline ? 'inline editor' : 'edit dialog'}`, async () => {
+        const app = createApp();
+        startExistingEdit(app, inline);
+        app.form.title = '1.8.27 Termin im Amt #Projekt';
+        assert.equal(app.smartScheduleTitle(), '1.8.27 Termin im Amt');
+        app.api = async (method, action, payload) => {
+            assert.equal(action, 'update_todo');
+            assert.equal(payload.title, '1.8.27 Termin im Amt');
+            assert.equal(payload.smart_schedule, true);
+            assert.equal(payload.active_at, undefined);
+            return { id: 7, ...payload };
+        };
+        await app.onTitleKeydown(enter());
+    });
+}
+
+test('saving an unchanged existing title does not reinterpret literal dates or tags', async () => {
+    const app = createApp();
+    startExistingEdit(app, true, { title: 'Termin morgen #Projekt' });
+    app.api = async (method, action, payload) => {
+        assert.equal(payload.title, 'Termin morgen #Projekt');
+        assert.equal(payload.smart_schedule, undefined);
+        assert.equal(payload.active_at, undefined);
+        assert.equal(payload.add_tag_ids, undefined);
+        return { id: 7, ...payload };
+    };
+    await app.saveInlineEdit();
+});
+
+test('inline hashtag autocomplete chooses an exact match and keeps unknown tags in the title', async () => {
+    const app = createApp();
+    startExistingEdit(app, true);
+    app.tags.unshift({id: 8, name: 'Nebenprojekt'});
+    app.form.title = 'Termin #Text #Projekt';
+    app.parseTagsInTitle();
+    await app.onTitleKeydown(enter());
+    assert.equal(app.form.title, 'Termin #Text');
+    assert.deepEqual(Array.from(app.form.tag_ids), [2, 5]);
+    assert.equal(app.editing, 'title');
+});
+
 test('a late preview cannot replace the result for the current title', async () => {
     const callbacks = [];
     const app = createApp({ setTimeout: callback => callbacks.push(callback) });

@@ -215,6 +215,12 @@ function update_todo(int $uid, array $b): never {
     $title          = trim($b['title'] ?? $todo['title']);
     $update_schedule = array_key_exists('active_at', $b);
     $active_at      = $update_schedule ? parse_datetime($b['active_at'] ?? '') : null;
+    if (!$update_schedule && ($b['smart_schedule'] ?? false) === true && $title !== trim($todo['title'])) {
+        $schedule = schedule_from_task_title($title);
+        $title = $schedule['title'];
+        $active_at = $schedule['active_at'];
+        $update_schedule = $active_at !== null;
+    }
     $recur_type     = array_key_exists('recur_type', $b) ? $b['recur_type'] : $todo['recur_type'];
     $recur_type     = in_array($recur_type, ['daily','weekly','monthly','custom'], true) ? $recur_type : null;
     $recur_interval = max(1, (int)($b['recur_interval'] ?? $todo['recur_interval']));
@@ -245,7 +251,7 @@ function update_todo(int $uid, array $b): never {
                 'priority' => $priority,
                 'id' => $id,
             ]);
-        sync_tags($id, $uid, $b['tag_ids'] ?? null);
+        sync_tags($id, $uid, $b['tag_ids'] ?? null, $b['add_tag_ids'] ?? []);
         $db->commit();
     } catch (Throwable $e) {
         $db->rollBack();
@@ -656,12 +662,12 @@ function fetch_todo_raw(int $uid, int $id): ?array {
     return $stmt->fetch() ?: null;
 }
 
-function sync_tags(int $todo_id, int $uid, ?array $tag_ids): void {
-    if ($tag_ids === null) return;
-    db()->prepare('DELETE FROM todo_tags WHERE todo_id=?')->execute([$todo_id]);
-    if (empty($tag_ids)) return;
+function sync_tags(int $todo_id, int $uid, ?array $tag_ids, array $add_tag_ids = []): void {
+    if ($tag_ids !== null) db()->prepare('DELETE FROM todo_tags WHERE todo_id=?')->execute([$todo_id]);
+    $assigned_ids = array_merge($tag_ids ?? [], $add_tag_ids);
+    if (!$assigned_ids) return;
     $stmt = db()->prepare('INSERT OR IGNORE INTO todo_tags (todo_id, tag_id) SELECT ?, id FROM tags WHERE id=? AND user_id=?');
-    foreach ($tag_ids as $tid) {
+    foreach ($assigned_ids as $tid) {
         $stmt->execute([$todo_id, (int)$tid, $uid]);
     }
 }

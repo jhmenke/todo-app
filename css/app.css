@@ -851,6 +851,7 @@ button.detail-chip:hover:not(:disabled) { border-color: var(--accent); }
     color: var(--muted);
 }
 .smart-schedule label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.smart-schedule input[type="checkbox"] { width: auto; flex: none; }
 .smart-schedule-preview { color: var(--accent-ink); }
 .inline-actions, .task-editor-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 .comment-composer { margin-bottom: 0; }

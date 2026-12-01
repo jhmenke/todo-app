@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-01
+
+### Fixed
+
+- Dates typed in an existing task's title now work in the inline editor and the full edit dialog. Both accept natural-language dates and explicit `<…>` shortcuts. Existing `#tags` typed in the title are added to the task.
+- Recognize two-digit years such as `1.8.27` and day-and-month times such as `5.12 10:00`, `5.12. 10:00`, and `5.12 10 Uhr` in the web app and Telegram. Dates with no year use the current year.
+- Keep invalid dotted date and time combinations together in the title so an incomplete match cannot schedule the task for the wrong day.
+
 ## 2026-11-29
 
 ### Added

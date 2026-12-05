@@ -127,6 +127,87 @@ test('overview has separate overdue and today sections even with an empty list',
     assert.ok(app.taskGroups().every(group => group.tasks.length === 0));
 });
 
+test('the Today view requests only today’s scheduled tasks and shows a day-specific empty section', async () => {
+    const { app } = createApp();
+    app.filterStatus = 'scheduled_today';
+    app.api = async (method, action, body, params) => {
+        assert.equal(action, 'todos');
+        assert.equal(params.status, 'scheduled_today');
+        assert.equal(params.include_summary, '1');
+        return { todos: [], summary: { local_date: '2026-11-21', overdue: 3 } };
+    };
+    await app.loadTodos();
+    assert.equal(app.filterTitle(), 'nav.today');
+    assert.equal(app.isOverview(), false);
+    assert.equal(app.isTodayView(), true);
+    assert.deepEqual(Array.from(app.taskGroups(), group => group.key), ['2026-11-21']);
+    assert.equal(app.taskGroups()[0].tasks.length, 0);
+});
+
+test('grandchildren are grouped, counted, and removed at their own depth', () => {
+    const { app, task } = createApp();
+    app.filterStatus = 'all';
+    const grandchild = { id: 3, title: 'Third level', comment_count: 0 };
+    task.children = [{ id: 2, title: 'Second level', children: [grandchild] }];
+
+    const { tasks } = app.taskGroups()[0];
+    assert.deepEqual(Array.from(tasks, entry => entry.depth), [0, 1, 2]);
+    app.updateCommentCount(grandchild.id);
+    assert.equal(grandchild.comment_count, 1);
+    app.removeTodoFromList(grandchild.id);
+    assert.deepEqual(Array.from(app.taskGroups()[0].tasks, entry => entry.task.id), [1, 2]);
+});
+
+test('imported section tags stay available to tasks and are omitted from the sidebar', () => {
+    const { app } = createApp();
+    app.tags = [
+        { id: 1, name: 'Random Stuff', task_only: 0 },
+        { id: 2, name: 'Random Stuff / Notes', task_only: 1 },
+        { id: 3, name: 'Existing tag' },
+    ];
+    assert.deepEqual(Array.from(app.sidebarTags, tag => tag.id), [1, 3]);
+    assert.deepEqual(app.tags.map(tag => tag.id), [1, 2, 3]);
+});
+
+test('project deletion defaults to moving tasks and submits the selected action', async () => {
+    for (const [action, destination] of [['move', 'uncategorized'], ['delete', 'all']]) {
+        const { app } = createApp();
+        const project = { id: 8, name: 'Example' };
+        let dialogOpen = false;
+        app.$refs = { projectDeleteDialog: {
+            showModal: () => { dialogOpen = true; },
+            close: () => { dialogOpen = false; },
+        } };
+        app.tags = [project];
+        app.filterTagId = project.id;
+        app.toast = () => {};
+        const calls = [];
+        app.api = async (method, endpoint, payload, params) => {
+            calls.push([method, endpoint, payload, params]);
+            return endpoint === 'delete_project' ? { ok: true } : [];
+        };
+        app.openProjectDelete(project);
+        assert.equal(dialogOpen, true);
+        assert.equal(app.projectTaskAction, 'move');
+        app.closeProjectDelete();
+        assert.equal(dialogOpen, false);
+        assert.equal(calls.length, 0);
+
+        app.openProjectDelete(project);
+        app.projectTaskAction = action;
+        await app.deleteProject();
+
+        const [request, refresh] = calls;
+        assert.equal(request[0], 'POST');
+        assert.equal(request[1], 'delete_project');
+        assert.equal(request[2].id, project.id);
+        assert.equal(request[2].task_action, action);
+        assert.equal(refresh[3].status, destination);
+        assert.equal(app.tags.length, 0);
+        assert.equal(dialogOpen, false);
+    }
+});
+
 test('search ignores the active view and tag, and clearing it restores both', async () => {
     const { app } = createApp();
     const scopes = [];

@@ -42,6 +42,7 @@
     "schedule": "Zeitplan",
     "today": "Heute",
     "all": "Alle",
+    "uncategorized": "Ohne Kategorie",
     "pending": "Ausstehend",
     "active": "Jetzt aktiv",
     "completed": "Erledigt",
@@ -50,7 +51,6 @@
     "new_todo": "Neue Aufgabe",
     "add_task": "Aufgabe hinzufügen",
     "account": "Konto",
-    "delete_tag": "Tag {tag} löschen",
     "new": "Neu",
     "settings": "Einstellungen",
     "sign_out": "Abmelden",
@@ -96,6 +96,7 @@
   },
   "task": {
     "detail": "Aufgabendetails",
+    "open": "Aufgabe öffnen",
     "refresh_failed": "Diese Aufgabe konnte nicht aktualisiert werden.",
     "actions": "Aufgabenaktionen",
     "add_step": "Schritt hinzufügen",
@@ -150,6 +151,9 @@
     "edit": "Aufgabe bearbeiten",
     "title": "Titel",
     "title_placeholder": "Was ist zu tun?",
+    "edit_title": "Titel bearbeiten",
+    "description": "Beschreibung",
+    "edit_description": "Beschreibung bearbeiten",
     "smart_schedule": "Datum aus Text erkennen",
     "detected_schedule": "Aktiv ab {when}",
     "smart_schedule_example": "Rechnung bezahlen fr um 13",
@@ -247,8 +251,17 @@
     "undo": "Rückgängig"
   },
   "confirm": {
-    "delete_todo": "Diese Aufgabe löschen?",
-    "delete_tag": "Diesen Tag löschen? Er wird von allen Aufgaben entfernt."
+    "delete_todo": "Diese Aufgabe löschen?"
+  },
+  "project_delete": {
+    "title": "{name} löschen",
+    "choose_action": "Was soll mit den Aufgaben passieren?",
+    "move": "Aufgaben nach Ohne Kategorie verschieben",
+    "move_hint": "Aufgaben und Unteraufgaben bleiben erhalten. Die Aufgaben dieses Projekts werden auch aus anderen Projekten entfernt.",
+    "delete_tasks": "Aufgaben mit dem Projekt löschen",
+    "delete_hint": "Löscht alle Aufgaben dieses Projekts und ihre Unteraufgaben endgültig, auch wenn sie in anderen Projekten liegen.",
+    "confirm_move": "Projekt löschen",
+    "confirm_delete": "Projekt und Aufgaben löschen"
   },
   "date": {
     "active_now": "Jetzt aktiv"

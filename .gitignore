@@ -3,6 +3,7 @@ db/*
 !db/.htaccess
 /uploads/*
 !/uploads/.htaccess
+/todoist-backups/
 config_jhmenke.php
 DEPLOY_jhmenke.md
 *.log

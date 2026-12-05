@@ -8,7 +8,7 @@ DirectoryIndex index.php
     Require all denied
 </FilesMatch>
 
-<If "%{REQUEST_FILENAME} =~ m#/(?:\.git|debugging|tests)(?:/|$)#">
+<If "%{REQUEST_FILENAME} =~ m#/(?:\.git|debugging|tests|todoist-backups)(?:/|$)#">
     Require all denied
 </If>
 

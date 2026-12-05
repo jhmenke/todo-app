@@ -39,6 +39,21 @@ See [DEPLOY.md](DEPLOY.md) for deployment details. In short:
 
 See [CHANGELOG.md](CHANGELOG.md) for recent changes.
 
+## Import a Todoist backup
+
+Extract the project CSVs to a private directory. The importer supports the German calendar dates in these backups. Select the destination account by its numeric ID and use the timezone in which the app stores scheduled tasks.
+
+```bash
+php scripts/import-todoist.php --db /path/to/backup.sqlite3 --user-id 1 \
+  --source /path/to/csvs --timezone Europe/Berlin
+```
+
+The preview uses PHP’s `sqlite3` extension to rehearse on a temporary snapshot and reports the projected inserts and unresolved dates as JSON. For each unresolved date, use its reported `key` in a JSON object with the calendar year as an integer, or `null` to leave the task unscheduled. Pass that file with `--date-years` and rerun the preview.
+
+Use `--apply` to commit to the explicitly selected database after reviewing the preview and taking a backup. Repeating an identical project export for the same account skips it. A changed export of an already imported project requires manual reconciliation. The original reminder and assignment fields are stored with the import metadata. Task notifications follow the app's normal settings, and sharing is set in the app.
+
+Each Todoist project has a sidebar tag. Section tags appear on their tasks and in the task editor.
+
 ## Development checks
 
 The JavaScript regression tests require Node.js 18+ and use its built-in test runner, with no npm dependencies. Run them from the repository root:
@@ -50,6 +65,7 @@ node tests/app-drawer-completion.test.cjs
 node --check js/app.js
 php -l index.php
 php -l app.php
+php tests/todoist-import.test.php
 git diff --check
 ```
 

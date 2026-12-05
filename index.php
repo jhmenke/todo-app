@@ -2,6 +2,12 @@
 require_once __DIR__ . '/app.php';
 $user = require_auth();
 
+function render_linked_text(string $value, bool $taskTitle = false): void {
+    ?><template x-for="(part, index) in linkParts(<?= h($value) ?><?= $taskTitle ? ', true' : '' ?>)" :key="index"><span><template x-if="part.url"><a
+        class="text-link" :href="part.url" :title="part.title" target="_blank" rel="noopener noreferrer" x-text="part.text"></a></template><template
+        x-if="!part.url"><span x-text="part.text"></span></template></span></template><?php
+}
+
 function render_schedule_choices(string $dateRef): void {
     ?>
     <div class="schedule-choices" role="group" :aria-label="t('form.activate')">
@@ -142,6 +148,7 @@ function render_task_title_editor(string $fieldId, bool $focusOnOpen = false): v
     <symbol id="icon-repeat" viewBox="0 0 24 24"><path d="M3 12V9a4 4 0 0 1 4-4h13m-4-3 4 3-4 3m5 4v3a4 4 0 0 1-4 4H4m4-3-4 3 4 3"/></symbol>
     <symbol id="icon-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
     <symbol id="icon-back" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+    <symbol id="icon-edit" viewBox="0 0 24 24"><path d="m15 6 3 3m-12 9 4-1L20 7l-3-3L7 14l-1 4Z"/></symbol>
 </svg>
 
 <div class="planner-window" x-ref="plannerWindow" :class="{ 'detail-open': drawer }" x-cloak>
@@ -185,6 +192,10 @@ function render_task_title_editor(string $fieldId, bool $focusOnOpen = false): v
                 <svg class="ui-icon" aria-hidden="true"><use href="#icon-overview"/></svg>
                 <span x-text="t('nav.overview')"></span>
             </button>
+            <button type="button" class="sidebar-item" :aria-current="isTodayView() ? 'page' : null" @click="setStatus('scheduled_today')">
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-clock"/></svg>
+                <span x-text="t('nav.today')"></span>
+            </button>
             <button type="button" class="sidebar-item" :aria-current="filterStatus==='upcoming' && !searchQuery.trim() ? 'page' : null" @click="setStatus('upcoming')">
                 <svg class="ui-icon" aria-hidden="true"><use href="#icon-calendar"/></svg>
                 <span x-text="t('nav.upcoming')"></span>
@@ -194,15 +205,20 @@ function render_task_title_editor(string $fieldId, bool $focusOnOpen = false): v
                 <span x-text="t('nav.all_tasks')"></span>
             </button>
         </nav>
-        <nav class="sidebar-tags" :aria-label="t('nav.tags')" x-show="tags.length">
+        <nav class="sidebar-tags" :aria-label="t('nav.tags')">
             <p class="sidebar-section" x-text="t('nav.tags')"></p>
-            <template x-for="tag in tags" :key="tag.id">
+            <button type="button" class="sidebar-item" :aria-current="filterStatus==='uncategorized' && !searchQuery.trim() ? 'page' : null"
+                @click="setStatus('uncategorized')">
+                <span class="tag-dot" aria-hidden="true"></span>
+                <span x-text="t('nav.uncategorized')"></span>
+            </button>
+            <template x-for="tag in sidebarTags" :key="tag.id">
                 <div class="sidebar-tag">
                     <button type="button" class="sidebar-item" :aria-current="filterTagId===tag.id && !searchQuery.trim() ? 'page' : null" @click="setTag(tag.id)">
                         <span class="tag-dot" :style="{ backgroundColor: tag.color }" aria-hidden="true"></span>
-                        <span class="truncate" x-text="tag.name"></span>
+                        <span class="sidebar-tag-name" x-text="tag.name"></span>
                     </button>
-                    <button type="button" class="icon-btn tag-remove" @click="deleteTag(tag.id)" :aria-label="t('nav.delete_tag', {tag: tag.name})">
+                    <button type="button" class="icon-btn tag-remove" @click="openProjectDelete(tag)" :aria-label="t('project_delete.title', {name: tag.name})">
                         <svg class="ui-icon" aria-hidden="true"><use href="#icon-close"/></svg>
                     </button>
                 </div>
@@ -372,7 +388,7 @@ function render_task_title_editor(string $fieldId, bool $focusOnOpen = false): v
             <section class="planner-list" aria-labelledby="schedule-heading" :aria-busy="loading">
                 <header class="list-header">
                     <h2 id="schedule-heading" :class="{ 'sr-only': searchQuery.trim() }"
-                        x-text="filterTagId || searchQuery.trim() || ['all','completed','pending','active'].includes(filterStatus) ? t('nav.tasks') : t('nav.schedule')"></h2>
+                        x-text="filterTagId || searchQuery.trim() || ['all','uncategorized','completed','pending','active'].includes(filterStatus) ? t('nav.tasks') : t('nav.schedule')"></h2>
                     <details class="popover sort-menu" @click.outside="$el.open=false"
                         @keydown.escape.stop="$el.open=false; $el.querySelector('summary').focus()">
                         <summary class="btn-ghost">
@@ -398,7 +414,7 @@ function render_task_title_editor(string $fieldId, bool $focusOnOpen = false): v
                                 <button type="button" class="menu-option" :aria-pressed="filterStatus==='active'"
                                     @click="setStatus('active'); $el.closest('details').open=false" x-text="t('nav.active')"></button>
                             </div>
-                            <label x-show="filterStatus==='all' && !searchQuery.trim()" class="option-check">
+                            <label x-show="canToggleCompleted()" class="option-check">
                                 <input type="checkbox" x-model="hideCompleted" @change="loadTodos()">
                                 <span x-text="t('list.hide_completed')"></span>
                             </label>
@@ -419,7 +435,7 @@ function render_task_title_editor(string $fieldId, bool $focusOnOpen = false): v
                     <button type="button" class="btn-ghost" @click="loadTodos()" x-text="t('list.retry')"></button>
                 </div>
 
-                <div x-show="showsLoadedList() && !listError && todos.length===0 && !isOverview()" class="list-message">
+                <div x-show="showsLoadedList() && !listError && todos.length===0 && !isOverview() && !isTodayView()" class="list-message">
                     <p class="font-semibold" x-text="searchQuery.trim() ? t('list.no_matches') : t('list.empty_title')"></p>
                     <p x-text="searchQuery.trim() ? t('list.no_matches_body') : t('list.empty_body')"></p>
                 </div>
@@ -439,17 +455,21 @@ function render_task_title_editor(string $fieldId, bool $focusOnOpen = false): v
                                     'todo-completed': entry.task.completed_at,
                                     'is-leaving': leavingId===entry.task.id,
                                     'task-child': entry.nested
-                                }">
+                                }" :style="entry.nested ? { '--task-depth': entry.depth } : null">
                                     <label class="check-target">
                                         <input type="checkbox" class="todo-check"
                                             :checked="!!entry.task.completed_at" :disabled="!entry.task.is_owner"
-                                            :aria-label="t(entry.task.completed_at ? 'task.mark_incomplete' : 'task.mark_complete') + ' — ' + entry.task.title"
+                                            :aria-label="t(entry.task.completed_at ? 'task.mark_incomplete' : 'task.mark_complete') + ' — ' + taskTitleText(entry.task.title)"
                                             @click="toggleComplete(entry.task, $event)">
                                     </label>
-                                    <button type="button" class="task-target" :data-task-id="entry.task.id"
-                                        :aria-expanded="drawer?.id===entry.task.id"
-                                        @click="openDrawer(entry.task)">
-                                        <span class="todo-title" x-text="entry.task.title"></span>
+                                    <div class="task-target">
+                                        <button type="button" class="title-action" :data-task-id="entry.task.id"
+                                            :aria-expanded="drawer?.id===entry.task.id"
+                                            :aria-label="t('task.open') + ' — ' + taskTitleText(entry.task.title)" :title="t('task.open')"
+                                            @click="openDrawer(entry.task)">
+                                            <svg class="ui-icon task-open-icon" aria-hidden="true"><use href="#icon-back"/></svg>
+                                        </button>
+                                        <span class="todo-title"><?php render_linked_text('entry.task.title', true); ?></span>
                                         <span class="task-meta">
                                             <span x-show="entry.task.active_at && !entry.task.completed_at" :class="{ 'late': group.key==='overdue' }">
                                                 <svg class="ui-icon" aria-hidden="true"><use href="#icon-clock"/></svg>
@@ -471,14 +491,14 @@ function render_task_title_editor(string $fieldId, bool $focusOnOpen = false): v
                                                 <span x-text="recurLabel(entry.task)"></span>
                                             </span>
                                             <span x-show="!entry.task.is_owner" x-text="t('list.shared')"></span>
-                                            <span x-show="entry.parentTitle && !entry.nested" x-text="t('list.under') + ' ' + entry.parentTitle"></span>
+                                            <span x-show="entry.parentTitle && !entry.nested" x-text="t('list.under') + ' ' + taskTitleText(entry.parentTitle)"></span>
                                             <span x-show="entry.task.comment_count > 0">
                                                 <svg class="ui-icon" aria-hidden="true"><use href="#icon-comment"/></svg>
                                                 <span x-text="entry.task.comment_count"></span>
                                                 <span class="sr-only" x-text="t('tabs.comments')"></span>
                                             </span>
                                         </span>
-                                    </button>
+                                    </div>
                                 </div>
                             </template>
                         </section>
@@ -503,6 +523,8 @@ function render_task_title_editor(string $fieldId, bool $focusOnOpen = false): v
                                     <div class="popover-panel">
                                         <button type="button" class="menu-option" x-show="drawer.is_owner"
                                             @click="$el.closest('details').open=false; openEdit(drawer)" x-text="t('list.edit')"></button>
+                                        <button type="button" class="menu-option" x-show="drawer.is_owner"
+                                            @click="$el.closest('details').open=false; beginInlineEdit('description')" x-text="t('form.edit_description')"></button>
                                         <button type="button" class="menu-option"
                                             @click="$el.closest('details').open=false; drawerTab='files'" x-text="t('tabs.files')"></button>
                                         <button type="button" class="menu-option" x-show="drawer.is_owner"
@@ -530,11 +552,13 @@ function render_task_title_editor(string $fieldId, bool $focusOnOpen = false): v
                                     :aria-label="t(drawer.completed_at ? 'task.mark_incomplete' : 'task.mark_complete')"
                                     @click.prevent="toggleDrawerComplete($event)">
                             </label>
-                            <h2 class="todo-title">
-                                <button type="button" x-show="drawer.is_owner" class="detail-title-button" x-ref="inlineEditTrigger"
-                                    @click="beginInlineEdit('title')" x-text="drawer.title"></button>
-                                <span x-show="!drawer.is_owner" x-text="drawer.title"></span>
-                            </h2>
+                            <div class="detail-title" :class="{ 'is-editable': drawer.is_owner }">
+                                <button type="button" x-show="drawer.is_owner" class="title-action" x-ref="inlineEditTrigger"
+                                    :aria-label="t('form.edit_title')" :title="t('form.edit_title')" @click="beginInlineEdit('title')">
+                                    <svg class="ui-icon" aria-hidden="true"><use href="#icon-edit"/></svg>
+                                </button>
+                                <h2 class="todo-title"><?php render_linked_text('drawer.title', true); ?></h2>
+                            </div>
                         </div>
                         <div class="detail-metadata">
                             <button type="button" class="detail-chip" x-show="drawer.active_at || drawer.is_owner" :disabled="!drawer.is_owner"
@@ -558,14 +582,19 @@ function render_task_title_editor(string $fieldId, bool $focusOnOpen = false): v
                             </span>
                             <span class="detail-chip" x-show="drawer.completed_at" x-text="t('task.completed') + ' ' + formatDateShort(drawer.completed_at)"></span>
                         </div>
-                        <p class="detail-note" x-show="drawer.parent_title" x-text="t('task.subtask_of') + ' ' + drawer.parent_title"></p>
+                        <p class="detail-note" x-show="drawer.parent_title" x-text="t('task.subtask_of') + ' ' + taskTitleText(drawer.parent_title)"></p>
                         <p class="detail-note" x-show="!drawer.is_owner" x-text="t('task.shared_by') + ' ' + (drawer.owner_display_name || drawer.owner_email)"></p>
+                        <p class="task-description" x-show="drawer.description && editing!=='description'"><?php render_linked_text('drawer.description'); ?></p>
 
                         <form class="inline-form" x-show="editing" x-ref="inlineEdit" @submit.prevent="saveInlineEdit()">
                             <p role="alert" class="danger-text text-sm" x-show="formError" x-text="formError"></p>
                             <div class="inline-field" data-edit-field="title" x-show="editing==='title'">
                                 <?php render_task_title_editor('inline-task-title'); ?>
                             </div>
+                            <label class="inline-field" data-edit-field="description" x-show="editing==='description'">
+                                <span x-text="t('form.description')"></span>
+                                <textarea rows="4" x-model="form.description"></textarea>
+                            </label>
                             <div class="schedule-editor" data-edit-field="schedule" x-show="editing==='schedule'">
                                 <?php render_schedule_choices('inlineDate'); ?>
                             </div>
@@ -593,10 +622,10 @@ function render_task_title_editor(string $fieldId, bool $focusOnOpen = false): v
                             </div>
                         </form>
 
-                        <section class="detail-block" x-show="drawerTab==='comments' && !drawer.parent_id && drawer.is_owner">
+                        <section class="detail-block" x-show="drawerTab==='comments' && (drawer.is_owner || drawer.children?.length)">
                             <div class="block-heading">
                                 <h3 x-show="drawer.children?.length || subtaskOpen" x-text="t('task.subtasks')"></h3>
-                                <button type="button" class="btn-ghost" x-show="!subtaskOpen" x-ref="subtaskTrigger"
+                                <button type="button" class="btn-ghost" x-show="drawer.is_owner && !subtaskOpen" x-ref="subtaskTrigger"
                                     @click="subtaskOpen=true">
                                     <svg class="ui-icon" aria-hidden="true"><use href="#icon-plus"/></svg>
                                     <span x-text="t('task.add_step')"></span>
@@ -606,10 +635,16 @@ function render_task_title_editor(string $fieldId, bool $focusOnOpen = false): v
                                 <div class="step-row" :class="{ 'todo-completed': child.completed_at }">
                                     <label class="check-target">
                                         <input type="checkbox" class="todo-check" :checked="!!child.completed_at" :disabled="!child.is_owner"
-                                            :aria-label="t(child.completed_at ? 'task.mark_incomplete' : 'task.mark_complete') + ' — ' + child.title"
+                                            :aria-label="t(child.completed_at ? 'task.mark_incomplete' : 'task.mark_complete') + ' — ' + taskTitleText(child.title)"
                                             @click="toggleComplete(child, $event)">
                                     </label>
-                                    <button type="button" class="todo-title" @click="openDrawer(child)" x-text="child.title"></button>
+                                    <div class="task-target step-target">
+                                        <button type="button" class="title-action" :aria-label="t('task.open') + ' — ' + taskTitleText(child.title)"
+                                            :title="t('task.open')" @click="openDrawer(child)">
+                                            <svg class="ui-icon task-open-icon" aria-hidden="true"><use href="#icon-back"/></svg>
+                                        </button>
+                                        <span class="todo-title"><?php render_linked_text('child.title', true); ?></span>
+                                    </div>
                                 </div>
                             </template>
                             <template x-if="subtaskOpen">
@@ -630,13 +665,13 @@ function render_task_title_editor(string $fieldId, bool $focusOnOpen = false): v
                             <p x-show="drawerLoading" class="detail-note" role="status" x-text="t('list.loading')"></p>
                             <template x-for="comment in comments" :key="comment.id">
                                 <article class="comment-row">
-                                    <span class="avatar" aria-hidden="true" x-text="comment.email.charAt(0).toUpperCase()"></span>
+                                    <span class="avatar" aria-hidden="true" x-text="commentAuthor(comment).charAt(0).toUpperCase()"></span>
                                     <div class="min-w-0">
                                         <div class="comment-header">
-                                            <strong x-text="comment.email"></strong>
-                                            <span x-text="formatDateShort(comment.created_at)"></span>
+                                            <strong x-text="commentAuthor(comment)"></strong>
+                                            <span x-text="formatCommentDate(comment.created_at)"></span>
                                         </div>
-                                        <p class="comment-body" x-text="comment.body"></p>
+                                        <p class="comment-body"><?php render_linked_text('comment.body'); ?></p>
                                     </div>
                                 </article>
                             </template>
@@ -722,6 +757,30 @@ function render_task_title_editor(string $fieldId, bool $focusOnOpen = false): v
         </div>
     </main>
 </div>
+
+<dialog class="modal-panel project-delete-dialog" x-ref="projectDeleteDialog" x-cloak
+    aria-labelledby="project-delete-title" @keydown.escape.stop @cancel.prevent="closeProjectDelete()">
+    <form @submit.prevent="deleteProject()" :aria-busy="deletingProject">
+        <h2 id="project-delete-title" class="font-semibold" x-text="t('project_delete.title', {name: projectToDelete?.name || ''})"></h2>
+        <fieldset class="project-delete-options" :disabled="deletingProject">
+            <legend class="sr-only" x-text="t('project_delete.choose_action')"></legend>
+            <label>
+                <input type="radio" name="project_task_action" value="move" x-model="projectTaskAction" autofocus>
+                <span><strong x-text="t('project_delete.move')"></strong><small x-text="t('project_delete.move_hint')"></small></span>
+            </label>
+            <label>
+                <input type="radio" name="project_task_action" value="delete" x-model="projectTaskAction">
+                <span><strong x-text="t('project_delete.delete_tasks')"></strong><small x-text="t('project_delete.delete_hint')"></small></span>
+            </label>
+        </fieldset>
+        <p x-show="projectDeleteError" role="alert" class="danger-text" x-text="projectDeleteError"></p>
+        <div class="inline-actions">
+            <button type="button" class="btn-ghost" :disabled="deletingProject" @click="closeProjectDelete()" x-text="t('form.cancel')"></button>
+            <button type="submit" class="btn-primary" :class="{ 'project-delete-danger': projectTaskAction === 'delete' }" :disabled="deletingProject"
+                x-text="t(projectTaskAction === 'delete' ? 'project_delete.confirm_delete' : 'project_delete.confirm_move')"></button>
+        </div>
+    </form>
+</dialog>
 
 <!-- ── Settings Modal ──────────────────────────────────────────── -->
 <div x-show="showSettings" x-cloak class="modal-bg" @click.self="showSettings=false" role="dialog" aria-modal="true" :aria-label="t('settings.title')">

@@ -52,6 +52,7 @@ match ($action) {
     'create_tag'      => create_tag($uid, $body),
     'update_tag'      => update_tag($uid, $body),
     'delete_tag'      => delete_tag($uid, $body),
+    'delete_project'  => delete_project($uid, $body),
     'comments'        => get_comments($uid),
     'add_comment'     => add_comment($uid, $body),
     'shares'          => get_shares($uid),
@@ -105,6 +106,11 @@ function get_todos(int $uid): never {
         $where[] = 't.completed_at IS NULL AND date(t.active_at) > date("now", "localtime")';
     } elseif ($status === 'completed') {
         $where[] = 't.completed_at IS NOT NULL';
+    } elseif ($status === 'uncategorized') {
+        $where[] = 'NOT EXISTS (
+            SELECT 1 FROM todo_tags tt JOIN tags project ON project.id = tt.tag_id
+            WHERE tt.todo_id = t.id AND project.task_only = 0
+        )';
     }
 
     if (($_GET['hide_completed'] ?? '0') === '1') {
@@ -176,6 +182,7 @@ function preview_todo_schedule(array $b): never {
 function create_todo(int $uid, array $b): never {
     $title = trim($b['title'] ?? '');
     if ($title === '') json_out(['error' => t('error.title_required')], 422);
+    $description = isset($b['description']) && is_string($b['description']) ? trim($b['description']) : null;
 
     $requested_date = $b['active_at'] ?? '';
     $active_at      = parse_datetime($requested_date);
@@ -190,7 +197,6 @@ function create_todo(int $uid, array $b): never {
     if ($parent_id) {
         $parent = fetch_todo_raw($uid, $parent_id);
         if (!$parent || !$parent['is_owner']) json_out(['error' => t('error.parent')], 403);
-        if (!empty($parent['parent_id'])) json_out(['error' => t('error.nest')], 422);
         $recur_type = $recur_days = $recur_ends_at = $recur_parent = null;
         $recur_interval = 1;
     } elseif ($requested_date === '' && ($b['smart_schedule'] ?? false) === true) {
@@ -199,8 +205,8 @@ function create_todo(int $uid, array $b): never {
         $active_at = $schedule['active_at'];
     }
 
-    $stmt = db()->prepare('INSERT INTO todos (user_id,title,active_at,recur_type,recur_interval,recur_days,recur_ends_at,recur_parent_id,priority,parent_id) VALUES (?,?,?,?,?,?,?,?,?,?)');
-    $stmt->execute([$uid, $title, $active_at, $recur_type, $recur_interval, $recur_days, $recur_ends_at, $recur_parent, $priority, $parent_id]);
+    $stmt = db()->prepare('INSERT INTO todos (user_id,title,description,active_at,recur_type,recur_interval,recur_days,recur_ends_at,recur_parent_id,priority,parent_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+    $stmt->execute([$uid, $title, $description, $active_at, $recur_type, $recur_interval, $recur_days, $recur_ends_at, $recur_parent, $priority, $parent_id]);
     $todo_id = (int)db()->lastInsertId();
 
     sync_tags($todo_id, $uid, $b['tag_ids'] ?? []);
@@ -213,6 +219,7 @@ function update_todo(int $uid, array $b): never {
     if (!$todo || !$todo['is_owner']) json_out(['error' => t('error.not_owner')], 403);
 
     $title          = trim($b['title'] ?? $todo['title']);
+    $description    = isset($b['description']) && is_string($b['description']) ? trim($b['description']) : null;
     $update_schedule = array_key_exists('active_at', $b);
     $active_at      = $update_schedule ? parse_datetime($b['active_at'] ?? '') : null;
     if (!$update_schedule && ($b['smart_schedule'] ?? false) === true && $title !== trim($todo['title'])) {
@@ -236,12 +243,13 @@ function update_todo(int $uid, array $b): never {
     $db = db();
     $db->beginTransaction();
     try {
-        $db->prepare('UPDATE todos SET title=:title,
+        $db->prepare('UPDATE todos SET title=:title, description=COALESCE(:description,description),
             schedule_version = schedule_version + CASE WHEN :update_schedule AND active_at IS NOT :active_at THEN 1 ELSE 0 END,
             active_at = CASE WHEN :update_schedule THEN :active_at ELSE active_at END,
             recur_type=:recur_type, recur_interval=:recur_interval, recur_days=:recur_days,
             recur_ends_at=:recur_ends_at, priority=:priority WHERE id=:id')->execute([
                 'title' => $title,
+                'description' => $description,
                 'update_schedule' => (int) $update_schedule,
                 'active_at' => $active_at,
                 'recur_type' => $recur_type,
@@ -267,11 +275,7 @@ function delete_todo(int $uid, array $b): never {
     $db = db();
     $db->beginTransaction();
     try {
-        $uploads = $db->prepare('SELECT todo_id, uploaded_by, stored_as FROM files
-                                 WHERE todo_id IN (SELECT id FROM todos WHERE id=:id OR parent_id=:id)');
-        $uploads->execute(['id' => $id]);
-        $files = $uploads->fetchAll();
-        $db->prepare('DELETE FROM todos WHERE id=?')->execute([$id]);
+        $files = delete_owned_todo_trees($db, $uid, [$id]);
         $db->commit();
     } catch (Throwable $e) {
         $db->rollBack();
@@ -279,6 +283,31 @@ function delete_todo(int $uid, array $b): never {
     }
     delete_todo_uploads($files);
     json_out(['ok' => true]);
+}
+
+function delete_owned_todo_trees(PDO $db, int $uid, array $roots): array {
+    if (!$roots) return [];
+    $ids = implode(',', array_map('intval', $roots));
+    $subtree = "WITH RECURSIVE subtree(id) AS (
+        SELECT id FROM todos WHERE id IN ({$ids}) AND user_id = :uid
+        UNION
+        SELECT t.id FROM todos t JOIN subtree s ON t.parent_id = s.id WHERE t.user_id = :uid
+    )";
+    $params = ['uid' => $uid];
+    $foreign_child = $db->prepare("$subtree
+        SELECT 1 FROM todos WHERE parent_id IN (SELECT id FROM subtree) AND user_id != :uid LIMIT 1");
+    $foreign_child->execute($params);
+    if ($foreign_child->fetchColumn()) throw new RuntimeException('Task hierarchy crosses account boundaries');
+
+    $uploads = $db->prepare("$subtree
+        SELECT todo_id, uploaded_by, stored_as FROM files WHERE todo_id IN (SELECT id FROM subtree)");
+    $uploads->execute($params);
+    $files = $uploads->fetchAll();
+    $db->prepare("$subtree
+        UPDATE todos SET recur_parent_id = NULL
+        WHERE recur_parent_id IN (SELECT id FROM subtree) AND id NOT IN (SELECT id FROM subtree)")->execute($params);
+    $db->prepare("$subtree DELETE FROM todos WHERE id IN (SELECT id FROM subtree)")->execute($params);
+    return $files;
 }
 
 function complete_todo(int $uid, array $b): never {
@@ -342,11 +371,55 @@ function delete_tag(int $uid, array $b): never {
     json_out(['ok' => true]);
 }
 
+function delete_project(int $uid, array $b): never {
+    $id = $b['id'] ?? null;
+    if ((!is_int($id) && !is_string($id)) || !filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) {
+        json_out(['error' => t('error.not_found')], 404);
+    }
+    $task_action = $b['task_action'] ?? '';
+    if (!in_array($task_action, ['move', 'delete'], true)) {
+        json_out(['error' => t('project_delete.choose_action')], 422);
+    }
+
+    $db = db();
+    $db->exec('BEGIN IMMEDIATE');
+    $files = [];
+    $params = ['uid' => $uid, 'project' => $id];
+    try {
+        $project = $db->prepare('SELECT 1 FROM tags WHERE id = :project AND user_id = :uid AND task_only = 0');
+        $project->execute($params);
+        if (!$project->fetchColumn()) {
+            $db->exec('ROLLBACK');
+            json_out(['error' => t('error.not_found')], 404);
+        }
+
+        $project_tasks = 'SELECT t.id FROM todos t JOIN todo_tags tt ON tt.todo_id = t.id
+                          WHERE t.user_id = :uid AND tt.tag_id = :project';
+        if ($task_action === 'move') {
+            $db->prepare("DELETE FROM todo_tags
+                WHERE todo_id IN ({$project_tasks})
+                  AND tag_id IN (SELECT id FROM tags WHERE user_id = :uid AND task_only = 0 AND id != :project)
+            ")->execute($params);
+        } else {
+            $tasks = $db->prepare($project_tasks);
+            $tasks->execute($params);
+            $files = delete_owned_todo_trees($db, $uid, $tasks->fetchAll(PDO::FETCH_COLUMN));
+        }
+        $db->prepare('DELETE FROM tags WHERE id = :project AND user_id = :uid')->execute($params);
+        $db->exec('COMMIT');
+    } catch (Throwable $e) {
+        $db->exec('ROLLBACK');
+        throw $e;
+    }
+    delete_todo_uploads($files);
+    json_out(['ok' => true]);
+}
+
 // ─── Comments ─────────────────────────────────────────────────
 function get_comments(int $uid): never {
     $todo_id = (int)($_GET['todo_id'] ?? 0);
     if (!can_access_todo($uid, $todo_id)) json_out(['error' => t('error.not_found')], 404);
-    $stmt = db()->prepare('SELECT c.*, u.email FROM comments c JOIN users u ON u.id=c.user_id WHERE c.todo_id=? ORDER BY c.created_at ASC');
+    $stmt = db()->prepare('SELECT c.*, u.email FROM comments c JOIN users u ON u.id=c.user_id WHERE c.todo_id=? ORDER BY c.created_at ASC, c.id ASC');
     $stmt->execute([$todo_id]);
     json_out($stmt->fetchAll());
 }
@@ -533,63 +606,57 @@ function fetch_children(int $uid, int $parent_id): array {
 }
 
 function nest_todos(int $uid, array $matched, bool $matching_only = false): array {
-    $by_id = [];
-    foreach ($matched as $t) {
-        $by_id[(int)$t['id']] = true;
-    }
-
-    $top_parent_ids = [];
-    foreach ($matched as $t) {
-        if (empty($t['parent_id'])) {
-            $top_parent_ids[] = (int)$t['id'];
-        }
-    }
-
+    if (!$matched) return [];
+    $ids = implode(',', array_map('intval', array_column($matched, 'id')));
+    $access = '(t.user_id = :uid OR EXISTS (SELECT 1 FROM todo_shares ts WHERE ts.todo_id = t.id AND ts.user_id = :uid))';
+    $cte = $matching_only ? '' : "
+        WITH RECURSIVE descendants(id) AS (
+            SELECT t.id FROM todos t WHERE t.parent_id IN ({$ids}) AND {$access}
+            UNION
+            SELECT t.id FROM todos t JOIN descendants d ON t.parent_id = d.id WHERE {$access}
+        )
+    ";
+    $where = $matching_only
+        ? "t.id IN ({$ids}) AND t.parent_id IN ({$ids})"
+        : 't.id IN (SELECT id FROM descendants)';
+    $stmt = db()->prepare($cte . todo_select_sql() . "
+        WHERE {$where}
+        GROUP BY t.id
+        ORDER BY t.completed_at IS NOT NULL, t.priority ASC, t.created_at ASC, t.id ASC
+    ");
+    $stmt->execute([':uid' => $uid]);
     $children_by_parent = [];
-    if ($top_parent_ids) {
-        $in = implode(',', array_map('intval', $top_parent_ids));
-        $sql = todo_select_sql() . "
-            WHERE t.parent_id IN ({$in})
-              AND (t.user_id = :uid OR EXISTS (SELECT 1 FROM todo_shares ts WHERE ts.todo_id = t.id AND ts.user_id = :uid))
-            GROUP BY t.id
-            ORDER BY t.completed_at IS NOT NULL, t.priority ASC, t.created_at ASC
-        ";
-        $stmt = db()->prepare($sql);
-        $stmt->execute([':uid' => $uid]);
-        foreach ($stmt as $row) {
-            if ($matching_only && empty($by_id[(int)$row['id']])) continue;
-            $child = format_todo($row);
-            $child['children'] = [];
-            $children_by_parent[(int)$child['parent_id']][] = $child;
-        }
+    $nested_ids = [];
+    foreach ($stmt as $row) {
+        $child = format_todo($row);
+        $children_by_parent[$child['parent_id']][] = $child;
+        $nested_ids[$child['id']] = true;
     }
 
     $need_titles = [];
-    foreach ($matched as $t) {
-        if (!empty($t['parent_id']) && empty($by_id[(int)$t['parent_id']])) {
-            $need_titles[(int)$t['parent_id']] = true;
+    foreach ($matched as $todo) {
+        if ($todo['parent_id'] !== null && !isset($nested_ids[$todo['id']])) {
+            $need_titles[] = $todo['parent_id'];
         }
     }
-    $parent_titles = fetch_parent_titles($uid, array_keys($need_titles));
+    $parent_titles = fetch_parent_titles($uid, $need_titles);
 
     $out = [];
-    $emitted_child = [];
-    foreach ($matched as $t) {
-        $id = (int)$t['id'];
-        if (empty($t['parent_id'])) {
-            $t['children'] = $children_by_parent[$id] ?? [];
-            foreach ($t['children'] as $c) {
-                $emitted_child[(int)$c['id']] = true;
-            }
-            $out[] = $t;
-        } elseif (empty($by_id[(int)$t['parent_id']])) {
-            $t['parent_title'] = $parent_titles[(int)$t['parent_id']] ?? null;
-            $t['children'] = [];
-            $out[] = $t;
-            $emitted_child[$id] = true;
+    foreach ($matched as $todo) {
+        if (isset($nested_ids[$todo['id']])) continue;
+        if ($todo['parent_id'] !== null) {
+            $todo['parent_title'] = $parent_titles[$todo['parent_id']] ?? null;
         }
+        $out[] = attach_todo_children($todo, $children_by_parent);
     }
     return $out;
+}
+
+function attach_todo_children(array $todo, array $children_by_parent): array {
+    foreach ($children_by_parent[$todo['id']] ?? [] as $child) {
+        $todo['children'][] = attach_todo_children($child, $children_by_parent);
+    }
+    return $todo;
 }
 
 function parse_datetime(string $s): ?string {
@@ -717,8 +784,8 @@ function spawn_recurrence(int $uid, array $todo): ?array {
 
     $recur_parent = $todo['recur_parent_id'] ?? $todo['id'];
     $priority = clamp_priority($todo['priority'] ?? 4);
-    $stmt = db()->prepare('INSERT INTO todos (user_id,title,active_at,recur_type,recur_interval,recur_days,recur_ends_at,recur_parent_id,priority) VALUES (?,?,?,?,?,?,?,?,?)');
-    $stmt->execute([$uid, $todo['title'], $next_active, $recur_type, $todo['recur_interval'], $todo['recur_days'], $todo['recur_ends_at'], $recur_parent, $priority]);
+    $stmt = db()->prepare('INSERT INTO todos (user_id,title,description,active_at,recur_type,recur_interval,recur_days,recur_ends_at,recur_parent_id,priority) VALUES (?,?,?,?,?,?,?,?,?,?)');
+    $stmt->execute([$uid, $todo['title'], $todo['description'], $next_active, $recur_type, $todo['recur_interval'], $todo['recur_days'], $todo['recur_ends_at'], $recur_parent, $priority]);
     $new_id = (int)db()->lastInsertId();
 
     // Copy tags

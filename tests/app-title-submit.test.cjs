@@ -101,6 +101,61 @@ test('bracket date tags still set an explicit schedule', async () => {
     await app.onTitleKeydown(enter());
 });
 
+test('typing after a consumed date or priority keeps the next word separate', async () => {
+    const app = createApp();
+    app.form.title = 'kaffee kochen <2.3.27 10:00>';
+    app.parseTagsInTitle();
+    assert.equal(app.form.title, 'kaffee kochen ');
+
+    app.form.title += 'p1';
+    app.parseTagsInTitle();
+    assert.equal(app.form.priority, 1);
+    assert.equal(app.form.title, 'kaffee kochen ');
+
+    app.form.title += 'für Besuch';
+    app.api = async (method, action, payload) => {
+        assert.equal(payload.title, 'kaffee kochen für Besuch');
+        assert.equal(payload.priority, 1);
+        assert.equal(payload.active_at, '2027-03-02 10:00:00');
+        return {id: 4, ...payload};
+    };
+    await app.onTitleKeydown(enter());
+});
+
+test('smart date preview and tag selection preserve the space for a following shortcut', async () => {
+    const app = createApp();
+    app.tags = [{id: 3, name: 'Projekt'}];
+    app.form.title = 'kaffee kochen 2.3 10:00 ';
+    app.parseTagsInTitle();
+    assert.equal(app.smartScheduleTitle(), 'kaffee kochen 2.3 10:00');
+    assert.equal(app.form.title, 'kaffee kochen 2.3 10:00 ');
+
+    app.form.title += '#Projekt';
+    app.parseTagsInTitle();
+    await app.onTitleKeydown(enter());
+    assert.equal(app.form.title, 'kaffee kochen 2.3 10:00 ');
+    app.form.title += 'p1';
+    app.parseTagsInTitle();
+    assert.equal(app.form.title, 'kaffee kochen 2.3 10:00 ');
+
+    app.api = async (method, action, payload) => {
+        assert.equal(payload.title, 'kaffee kochen 2.3 10:00');
+        assert.equal(payload.smart_schedule, true);
+        assert.equal(payload.priority, 1);
+        assert.deepEqual(Array.from(payload.tag_ids), [3]);
+        return {id: 4, ...payload};
+    };
+    await app.onTitleKeydown(enter());
+});
+
+test('removing a shortcut does not collapse whitespace elsewhere in the title', () => {
+    const app = createApp();
+    app.form.title = 'kaffee <2.3 10:00> kochen   für alle +Lisa ';
+    app.parseTagsInTitle();
+    assert.equal(app.form.title, 'kaffee kochen   für alle ');
+    assert.deepEqual(Array.from(app.form.share_emails), ['Lisa']);
+});
+
 test('bracket date tags recognize So as the next occurrence of Sunday at the specified time', () => {
     const parseDateTag = runInNewContext(`${source}\nparseDateTag;`);
     for (const [hour, expectedDay] of [[11, '2026-11-29'], [12, '2026-12-06'], [13, '2026-12-06']]) {
@@ -114,10 +169,31 @@ test('bracket date tags expand two-digit years and validate calendar dates', () 
     const parseDateTag = runInNewContext(`${source}\nparseDateTag;`);
     const now = new Date(2026, 10, 30);
     assert.equal(parseDateTag('1.8.27', now).date, '2027-08-01');
-    assert.equal(parseDateTag('1.8.', now).date, '2026-08-01');
+    assert.equal(parseDateTag('1.8.', now).date, '2027-08-01');
     assert.equal(parseDateTag('29.2.28', now).date, '2028-02-29');
     assert.equal(parseDateTag('29.2.27', now), null);
     assert.equal(parseDateTag('2.3.4', now), null);
+});
+
+test('omitted years use the next date and time, including leap days', () => {
+    const parseDateTag = runInNewContext(`${source}\nparseDateTag;`);
+    const now = new Date(2026, 9, 1, 11);
+    for (const [phrase, expectedDate, expectedTime] of [
+        ['2.6', '2027-06-02', ''],
+        ['2.6. 10 Uhr', '2027-06-02', '10:00'],
+        ['2.12', '2026-12-02', ''],
+        ['1.10 12', '2026-10-01', '12:00'],
+        ['1.10 10', '2027-10-01', '10:00'],
+        ['1.10.', '2027-10-01', ''],
+        ['2.6.26', '2026-06-02', ''],
+        ['2.6.2026', '2026-06-02', ''],
+        ['29.2.', '2028-02-29', ''],
+    ]) {
+        const {date, time} = parseDateTag(phrase, now);
+        assert.equal(date, expectedDate, phrase);
+        assert.equal(time, expectedTime, phrase);
+    }
+    assert.equal(parseDateTag('31.4.', now), null);
 });
 
 test('bracket date tags recognize day.month and German clock formats', () => {
@@ -195,7 +271,7 @@ test('inline hashtag autocomplete chooses an exact match and keeps unknown tags 
     app.form.title = 'Termin #Text #Projekt';
     app.parseTagsInTitle();
     await app.onTitleKeydown(enter());
-    assert.equal(app.form.title, 'Termin #Text');
+    assert.equal(app.form.title, 'Termin #Text ');
     assert.deepEqual(Array.from(app.form.tag_ids), [2, 5]);
     assert.equal(app.editing, 'title');
 });
@@ -233,7 +309,7 @@ for (const dropdown of ['tag', 'share']) {
         }
         await app.onTitleKeydown(enter());
         assert.equal(app.modal, 'create');
-        assert.equal(app.form.title, 'New task');
+        assert.equal(app.form.title, 'New task ');
         if (dropdown === 'tag') assert.equal(app.form.tag_ids[0], 3);
         else assert.equal(app.form.share_emails[0], 'Peter');
     });

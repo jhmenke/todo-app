@@ -14,7 +14,7 @@ Copy the application files into your webroot, e.g. `/var/www/html/todo-app/`. De
 
 Include **`lang/`** (`en.json`, `de.json`). Without it the UI shows translation keys instead of labels.
 
-Exclude `.git/`, `debugging/`, `tests/`, private storage, and personal config overlays.
+Exclude `.git/`, `debugging/`, `tests/`, Todoist backup exports, private storage, and personal config overlays.
 
 When updating, deploy the PHP files, `js/app.js`, `css/app.css`, both language files, and the access rules together. Merge the new settings into your existing server `config.php` to preserve credentials. Back up the database and uploaded attachments before updating.
 
@@ -104,6 +104,10 @@ location ^~ /todo-app/tests/ {
     deny all;
 }
 
+location ^~ /todo-app/todoist-backups/ {
+    deny all;
+}
+
 location ~ ^/todo-app/(?:.*/)?\. {
     deny all;
 }
@@ -145,10 +149,15 @@ On first request the app adds missing columns and leaves existing data in place:
 | `users.display_name` | empty (set a short name in Settings to use `+Peter` when sharing) |
 | `todos.priority` | `4` (none) |
 | `todos.parent_id` | empty (no sub-tasks) |
+| `todos.description` | empty |
+| `comments.source_author` | empty (the app uses the account details) |
+| `tags.task_only` | `0` (shown in the sidebar) |
 | `users.email_verified` | false until verified in Settings |
 | `users.auth_version` | 1 |
 
 A `telegram_link_tokens` table is created if missing (used by **Link Telegram** in Settings). Existing `telegram_chat_id` values stay valid; users do not need to re-link. `password_reset_tokens` is created for **Forgot password?** links.
+
+Existing Todoist section tags move from the sidebar to their tasks automatically.
 
 Existing shares keep their recipients. New shares by email require the recipient to verify their address in Settings. Sharing by display name still works. Sign in again if prompted after deploying.
 

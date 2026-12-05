@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-05
+
+### Added
+
+- Import Todoist backups with a dry run and repeat protection. The importer carries over projects, section labels, nested tasks, descriptions, comments, and supported schedules.
+- Open links in task titles, descriptions, and comments. Todoist bookmark titles and Markdown labels become clickable text, and plain URLs get short labels.
+- Open **Today** from the sidebar to see unfinished tasks scheduled for the current day.
+- Choose whether to move a deleted project's tasks to **Uncategorized** or permanently delete them with their subtasks.
+
+### Changed
+
+- The sidebar gives project names more room and wraps long names. Imported sections appear on their tasks.
+- Yearless dates typed in task titles use the next matching date and time, including leap days.
+
+### Fixed
+
+- Keep the space needed to continue typing after a date, priority, tag, or sharing shortcut is applied.
+
 ## 2026-12-01
 
 ### Fixed

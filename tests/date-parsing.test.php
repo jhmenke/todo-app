@@ -7,7 +7,9 @@ $upcoming = static fn(string $day, int $hour): string =>
 $friday = $upcoming('Friday', 13);
 $sunday = $upcoming('Sunday', 12);
 $tomorrow = $now->modify('+1 day')->format('Y-m-d');
-$december5 = $now->format('Y') . '-12-05';
+$pickupDate = $now->setDate((int) $now->format('Y'), 12, 5)->setTime(10, 0);
+if ($pickupDate <= $now) $pickupDate = $pickupDate->modify('+1 year');
+$december5 = $pickupDate->format('Y-m-d');
 
 foreach ([
     ['Rechnung bezahlen fr um 13', 'Rechnung bezahlen', "$friday 13:00:00"],
@@ -53,6 +55,26 @@ foreach (['11:00' => '2026-11-29', '12:00' => '2026-12-06', '13:00' => '2026-12-
     if ($result !== ['date' => $date, 'time' => '12:00', 'rest' => '']) {
         throw new RuntimeException("Unexpected Sunday schedule at $clock");
     }
+}
+
+$october = new DateTimeImmutable('2026-10-01 11:00:00 Europe/Berlin');
+foreach ([
+    ['2.6', '2027-06-02', ''],
+    ['2.6. 10 Uhr', '2027-06-02', '10:00'],
+    ['2.12', '2026-12-02', ''],
+    ['1.10 12', '2026-10-01', '12:00'],
+    ['1.10 10', '2027-10-01', '10:00'],
+    ['1.10.', '2027-10-01', ''],
+    ['2.6.26', '2026-06-02', ''],
+    ['2.6.2026', '2026-06-02', ''],
+    ['29.2.', '2028-02-29', ''],
+] as [$phrase, $date, $time]) {
+    if (parse_date_tag($phrase, $october) !== ['date' => $date, 'time' => $time, 'rest' => '']) {
+        throw new RuntimeException("Unexpected year for $phrase");
+    }
+}
+if (parse_date_tag('31.4.', $october) !== null) {
+    throw new RuntimeException('An invalid day and month must remain invalid when the year is omitted.');
 }
 
 $sundayTask = parse_todo_text('So um 12 Pfanne Bilder machen');

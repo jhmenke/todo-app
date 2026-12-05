@@ -1,4 +1,6 @@
 const COLORS = ['#39745c','#ec4899','#f59e0b','#10b981','#3b82f6','#ef4444','#8b5cf6','#14b8a6','#f97316','#64748b'];
+const LINK_URL = /https?:\/\/(?:[^\s<>()"\[\]“”‘’]|\([^\s<>()]*\))+/.source;
+const TEXT_LINKS = new RegExp(String.raw`\[([^\]\r\n]*)\]\((?:<(${LINK_URL})>|(${LINK_URL}))(?:[ \t]+"[^"\r\n]*")?\)|<(${LINK_URL})>|\b(${LINK_URL})`, 'giu');
 
 function i18n(key, vars = {}) {
     let cur = window.I18N || {};
@@ -14,6 +16,35 @@ function pad2(n) { return String(n).padStart(2, '0'); }
 function localDateKey(date) {
     return [date.getFullYear(), pad2(date.getMonth() + 1), pad2(date.getDate())].join('-');
 }
+
+function textLink(url, label = '') {
+    let destination;
+    try {
+        destination = new URL(url);
+    } catch {
+        return null;
+    }
+    if (destination.protocol !== 'https:' && destination.protocol !== 'http:') return null;
+
+    const caption = label.trim();
+    const descriptiveLabel = /^https?:\/\/\S+$/i.test(caption) ? '' : caption;
+    let title = descriptiveLabel;
+    if (!title) {
+        const host = destination.hostname.replace(/^www\./i, '');
+        let leaf = destination.pathname.split('/').filter(Boolean).pop() || '';
+        try { leaf = decodeURIComponent(leaf); } catch { /* Keep the encoded path if decoding fails. */ }
+        const words = leaf.replace(/\.[a-z0-9]{1,6}$/i, '').replace(/[-_]+/g, ' ');
+        title = /\p{L}{2,} +\p{L}{2,}/u.test(words) ? words + ' · ' + host : host;
+    }
+    const characters = Array.from(title);
+    const text = characters.length > 64 ? characters.slice(0, 63).join('').trimEnd() + '…' : title;
+    return { text, url, title: descriptiveLabel || url };
+}
+
+function titleShortcutSeparator(title, offset, space = '') {
+    return /\S/.test(title[offset - 1] ?? '') ? space || ' ' : '';
+}
+
 function formatFixedDate(d, withTime = true) {
     const day = `${d.getFullYear()}.${pad2(d.getMonth() + 1)}.${pad2(d.getDate())}`;
     if (!withTime) return day;
@@ -76,6 +107,7 @@ function parseDateTag(raw, now = new Date()) {
     // ── 3. Day / date (most specific first) ─────────────────────
     let dateStr = '';
     let sameWeekday = false;
+    let yearlessDate = null;
     const DOW = {
         so: 0, su: 0, sunday: 0, sonntag: 0,
         mo: 1, monday: 1, montag: 1,
@@ -105,13 +137,16 @@ function parseDateTag(raw, now = new Date()) {
         dateStr = fmt(addDays(daysAhead || 7));
         s = s.replace(match[0], ' ');
     } else if (match = s.match(/(?<!\S)(\d{1,2})\.(\d{1,2})(?:\.(\d{4}|\d{2})?)?(?!\S)/)) {
-        const [, day, month, year = ''] = match;
+        const [, dayText, monthText, year = ''] = match;
+        const day = Number(dayText);
+        const month = Number(monthText);
         let y = year ? Number(year) : today.getFullYear();
         if (year.length === 2) y += 2000;
         const date = new Date(today);
-        date.setFullYear(y, Number(month) - 1, Number(day));
-        if (y < 1 || date.getMonth() + 1 !== Number(month) || date.getDate() !== Number(day)) return null;
-        dateStr = `${String(y).padStart(4, '0')}-${pad(Number(month))}-${pad(Number(day))}`;
+        date.setFullYear(year ? y : 2000, month - 1, day);
+        if (y < 1 || date.getMonth() + 1 !== month || date.getDate() !== day) return null;
+        if (!year) yearlessDate = { month, day };
+        dateStr = `${String(y).padStart(4, '0')}-${pad(month)}-${pad(day)}`;
         s = s.replace(match[0], ' ');
     } else if (match = s.match(/(\d{4})-(\d{2})-(\d{2})/)) {
         dateStr = match[0];
@@ -132,6 +167,16 @@ function parseDateTag(raw, now = new Date()) {
         const candidate = new Date(today);
         candidate.setHours(h, m, 0, 0);
         if (candidate > now) dateStr = fmt(today);
+    }
+    if (yearlessDate) {
+        const { month, day } = yearlessDate;
+        const candidate = new Date(today);
+        let year = today.getFullYear();
+        do {
+            candidate.setFullYear(year++, month - 1, day);
+            candidate.setHours(h ?? 9, m, 0, 0);
+        } while (candidate.getMonth() + 1 !== month || candidate.getDate() !== day || candidate <= now);
+        dateStr = fmt(candidate);
     }
 
     return { date: dateStr, time: h !== null ? `${pad(h)}:${pad(m)}` : '' };
@@ -179,6 +224,10 @@ function todoApp() {
         drawerRefreshError: false,
         completingDrawer: false,
         deletingTodo: false,
+        projectToDelete: null,
+        projectTaskAction: 'move',
+        projectDeleteError: '',
+        deletingProject: false,
 
         // ── Edit-in-drawer ────────────────────────────────────
         editing: null,
@@ -312,7 +361,7 @@ function todoApp() {
 
             const scope = { status: this.filterStatus };
             if (this.filterTagId) scope.tag_id = this.filterTagId;
-            if (scope.status === 'all' && this.hideCompleted) scope.hide_completed = '1';
+            if (this.canToggleCompleted() && this.hideCompleted) scope.hide_completed = '1';
             if (scope.status === 'completed') {
                 if (this.completedFrom) scope.completed_from = this.completedFrom;
                 if (this.completedTo) scope.completed_to = this.completedTo;
@@ -367,6 +416,10 @@ function todoApp() {
             this.tags = Array.isArray(data) ? data : [];
         },
 
+        get sidebarTags() {
+            return this.tags.filter(tag => Number(tag.task_only) !== 1);
+        },
+
         // ── Filters ───────────────────────────────────────────
         setStatus(s) {
             if (this.drawer) this.closeDrawer(false);
@@ -398,6 +451,7 @@ function todoApp() {
             }
             return ({
                 all: this.t('nav.all_tasks'),
+                uncategorized: this.t('nav.uncategorized'),
                 today: this.t('nav.overview'),
                 scheduled: this.t('nav.scheduled'),
                 scheduled_today: this.t('nav.today'),
@@ -431,6 +485,12 @@ function todoApp() {
         isOverview() {
             return this.filterStatus === 'today' && !this.searchQuery.trim();
         },
+        isTodayView() {
+            return this.filterStatus === 'scheduled_today' && !this.searchQuery.trim();
+        },
+        canToggleCompleted() {
+            return ['all', 'uncategorized'].includes(this.filterStatus) && !this.searchQuery.trim();
+        },
         setSort(field) {
             if (this.sortBy === field) {
                 this.sortDir = this.sortDir === 'asc' ? 'desc' : 'asc';
@@ -458,28 +518,27 @@ function todoApp() {
             next.setDate(next.getDate() + 1);
             const tomorrow = localDateKey(next);
             const grouped = new Map();
-            if (this.isOverview()) {
-                grouped.set('overdue', []);
-                grouped.set(today, []);
-            }
+            if (this.isOverview()) grouped.set('overdue', []);
+            if (this.isOverview() || this.isTodayView()) grouped.set(today, []);
             const getKey = task => {
                 if (task.completed_at && this.leavingId !== task.id) return 'completed';
                 const day = task.active_at?.slice(0, 10);
                 if (!day) return 'unscheduled';
                 return day < today ? 'overdue' : day;
             };
-            const push = (task, key, parent = null) => {
+            const push = (task, parent = null, parentDepth = 0) => {
+                const key = getKey(task);
+                const depth = parent && key === getKey(parent) ? parentDepth + 1 : 0;
                 if (!grouped.has(key)) grouped.set(key, []);
                 grouped.get(key).push({
                     task,
-                    nested: parent !== null && key === getKey(parent),
+                    nested: depth > 0,
+                    depth,
                     parentTitle: parent?.title || task.parent_title,
                 });
+                for (const child of task.children || []) push(child, task, depth);
             };
-            for (const todo of this.todos) {
-                push(todo, getKey(todo));
-                for (const child of todo.children || []) push(child, getKey(child), todo);
-            }
+            for (const todo of this.todos) push(todo);
             const special = { overdue: 0, unscheduled: 2, completed: 3 };
             const keys = [...grouped.keys()].sort((a, b) =>
                 (special[a] ?? 1) - (special[b] ?? 1) || a.localeCompare(b));
@@ -756,6 +815,7 @@ function todoApp() {
             this.form = {
                 id: todo.id,
                 title: todo.title,
+                description: todo.description || '',
                 active_date: at ? at.slice(0, 10) : '',
                 active_time: at ? at.slice(11, 16) : '',
                 tag_ids: (todo.tags || []).map(tag => tag.id),
@@ -768,7 +828,7 @@ function todoApp() {
             this.startTitleEdit();
             this.$nextTick?.(() => {
                 const input = this.$refs.inlineEdit?.querySelector('[data-edit-field="' + field + '"]');
-                const control = [...(input?.querySelectorAll('input, select, button') || [])]
+                const control = [...(input?.querySelectorAll('input, select, textarea, button') || [])]
                     .find(element => element.getClientRects().length);
                 control?.focus();
             });
@@ -796,6 +856,8 @@ function todoApp() {
                 const addedTags = this.form.tag_ids.filter(id => !this.initialTitleFields.tag_ids.includes(id));
                 if (addedTags.length) payload.add_tag_ids = addedTags;
                 if (this.form.priority !== this.initialTitleFields.priority) payload.priority = this.form.priority;
+            } else if (field === 'description') {
+                payload.description = this.form.description;
             } else if (field === 'schedule') {
                 payload.active_at = this.resolveActiveAt(this.form.active_date, this.form.active_time);
             } else if (field === 'tags') {
@@ -947,7 +1009,15 @@ function todoApp() {
         },
 
         updateCommentCount(id) {
-            const task = this.todos.flatMap(todo => [todo, ...(todo.children || [])]).find(todo => todo.id === id);
+            const find = tasks => {
+                for (const task of tasks) {
+                    if (task.id === id) return task;
+                    const match = find(task.children || []);
+                    if (match) return match;
+                }
+                return null;
+            };
+            const task = find(this.todos);
             if (task) task.comment_count = (task.comment_count || 0) + 1;
             if (this.drawer?.id === id && this.drawer !== task) {
                 this.drawer.comment_count = (this.drawer.comment_count || 0) + 1;
@@ -986,16 +1056,18 @@ function todoApp() {
 
         hideCompletedInView() {
             if (this.searchQuery.trim()) return false;
-            return this.filterStatus !== 'completed' && !(this.filterStatus === 'all' && !this.hideCompleted);
+            return this.filterStatus !== 'completed' && !(this.canToggleCompleted() && !this.hideCompleted);
         },
         removeTodoFromList(id) {
             const nid = Number(id);
-            this.todos = this.todos.filter(t => Number(t.id) !== nid);
-            this.todos.forEach(t => {
-                if (t.children?.length) {
-                    t.children = t.children.filter(c => Number(c.id) !== nid);
+            const remove = tasks => {
+                const remaining = tasks.filter(task => Number(task.id) !== nid);
+                for (const task of remaining) {
+                    if (task.children?.length) task.children = remove(task.children);
                 }
-            });
+                return remaining;
+            };
+            this.todos = remove(this.todos);
         },
         prefersReducedMotion() {
             return typeof window !== 'undefined'
@@ -1089,16 +1161,42 @@ function todoApp() {
         },
 
         // ── Tags management ───────────────────────────────────
-        async deleteTag(id) {
-            if (!confirm(this.t('confirm.delete_tag'))) return;
-            const result = await this.api('POST', 'delete_tag', { id });
+        openProjectDelete(project) {
+            this.projectToDelete = project;
+            this.projectTaskAction = 'move';
+            this.projectDeleteError = '';
+            this.$refs.projectDeleteDialog.showModal();
+        },
+
+        closeProjectDelete() {
+            if (this.deletingProject) return;
+            this.$refs.projectDeleteDialog.close();
+            this.projectToDelete = null;
+        },
+
+        async deleteProject() {
+            if (!this.projectToDelete || this.deletingProject) return;
+            const id = this.projectToDelete.id;
+            const task_action = this.projectTaskAction;
+            this.projectDeleteError = '';
+            this.deletingProject = true;
+            const result = await this.api('POST', 'delete_project', { id, task_action });
+            this.deletingProject = false;
             if (!result.ok) {
-                this.toast(result.error || this.t('error.request_failed'), 6000);
+                this.projectDeleteError = result.error || this.t('error.request_failed');
                 return;
             }
+            this.closeProjectDelete();
             this.tags = this.tags.filter(t => t.id !== id);
-            if (this.filterTagId === id) { this.filterTagId = null; }
-            await this.loadTodos();
+            if (task_action === 'move') {
+                this.setStatus('uncategorized');
+            } else if (this.filterTagId === id) {
+                this.setStatus('all');
+            } else {
+                await this.loadTodos(true);
+            }
+            this.$nextTick?.(() => this.$refs.workspaceTitle?.focus({ preventScroll: true }));
+            this.toast(this.t('toast.deleted'));
         },
 
         // ── Settings ──────────────────────────────────────────
@@ -1226,6 +1324,43 @@ function todoApp() {
             return formatFixedDate(new Date(dt.replace(' ', 'T')), true);
         },
 
+        formatCommentDate(dt) {
+            if (!dt) return '—';
+            return formatFixedDate(new Date(dt.slice(0, 19).replace(' ', 'T') + 'Z'), true);
+        },
+
+        commentAuthor(comment) {
+            return comment.source_author?.replace(/\s+\(\d+\)$/, '') || comment.email || '';
+        },
+
+        linkParts(value, taskTitle = false) {
+            const text = value ?? '';
+            if (taskTitle) {
+                // Todoist also exported bookmark titles as "URL (title)".
+                const bookmark = text.match(/^\s*(https?:\/\/\S+)[ \t]+\((.+)\)\s*$/iu);
+                const link = bookmark && textLink(bookmark[1], bookmark[2]);
+                if (link) return [link];
+            }
+
+            const parts = [];
+            let end = 0;
+            for (const match of text.matchAll(TEXT_LINKS)) {
+                const [, label, markdownAngle, markdown, enclosed, bare] = match;
+                const url = bare ? bare.replace(/[.,!?;:'”’]+$/u, '') : markdownAngle || markdown || enclosed;
+                const link = textLink(url, label);
+                if (!link) continue;
+                if (match.index > end) parts.push({ text: text.slice(end, match.index) });
+                parts.push(link);
+                end = match.index + match[0].length - (bare ? bare.length - url.length : 0);
+            }
+            if (end < text.length) parts.push({ text: text.slice(end) });
+            return parts;
+        },
+
+        taskTitleText(title) {
+            return this.linkParts(title, true).map(part => part.text).join('');
+        },
+
         recurLabel(todo) {
             if (!todo.recur_type) return '';
             if (todo.recur_type === 'custom') return this.t('recur.custom', { n: todo.recur_interval });
@@ -1239,43 +1374,36 @@ function todoApp() {
 
         // Opt-in tokens: <datetime> or "datetime", <+email>, +Name, #tag, p1–p4.
         parseTagsInTitle(commit = false) {
-            const re = /<(\+?)([^>]+)>|["“„](\+?)([^"“”„]+)["“”]/g;
-            let newTitle = this.form.title;
-            let match;
-            while ((match = re.exec(this.form.title)) !== null) {
-                const plus = match[0].startsWith('<') ? match[1] : (match[3] || '');
-                const inner = match[0].startsWith('<') ? match[2] : (match[4] || '');
+            const shortcuts = /(?:<(\+?)([^>]+)>|["“„](\+?)([^"“”„]+)["“”])(\s*)/g;
+            let newTitle = this.form.title.replace(shortcuts, (token, anglePlus, angleText, quotePlus, quoteText, space, offset, title) => {
+                const plus = anglePlus ?? quotePlus;
+                const inner = angleText ?? quoteText;
                 if (plus === '+') {
                     const who = inner.trim();
                     if (who && !this.form.share_emails.includes(who)) {
                         this.form.share_emails.push(who);
                     }
-                    newTitle = newTitle.replace(match[0], '').replace(/  +/g, ' ').trim();
                 } else {
                     const parsed = parseDateTag(inner);
-                    if (parsed) {
-                        this.explicitSchedule = true;
-                        if (parsed.date) this.form.active_date = parsed.date;
-                        if (parsed.time) this.form.active_time = parsed.time;
-                        newTitle = newTitle.replace(match[0], '').replace(/  +/g, ' ').trim();
-                    }
+                    if (!parsed) return token;
+                    this.explicitSchedule = true;
+                    if (parsed.date) this.form.active_date = parsed.date;
+                    if (parsed.time) this.form.active_time = parsed.time;
                 }
-            }
+                return titleShortcutSeparator(title, offset, space);
+            });
 
             const pri = newTitle.match(/(?:^|\s)p([1-4])(?=\s|$)/i);
             if (pri) {
                 this.form.priority = parseInt(pri[1], 10);
-                newTitle = newTitle.replace(/(?:^|\s)p[1-4](?=\s|$)/gi, ' ').replace(/\s+/g, ' ').trim();
+                newTitle = newTitle.replace(/(?<!\S)p[1-4](?=\s|$)\s*/gi, '');
             }
 
-            const plus = commit ? /(?:^|\s)\+([^\s+]+)(?=\s|$)/g : /(?:^|\s)\+([^\s+]+)(?=\s)/g;
+            const plus = commit ? /(?<!\S)\+([^\s+]+)(?=\s|$)\s*/g : /(?<!\S)\+([^\s+]+)\s+/g;
             newTitle = newTitle.replace(plus, (_, who) => {
                 if (!this.form.share_emails.includes(who)) this.form.share_emails.push(who);
-                return ' ';
+                return '';
             });
-            if (newTitle !== this.form.title && this.form.share_emails.length) {
-                newTitle = newTitle.replace(/  +/g, ' ').trim();
-            }
             if (commit) {
                 newTitle = this.extractKnownTitleTags(newTitle, id => {
                     if (!this.form.tag_ids.includes(id)) this.form.tag_ids.push(id);
@@ -1380,7 +1508,7 @@ function todoApp() {
         },
 
         selectTag(tagId) {
-            this.form.title = this.form.title.replace(/(?:^|\s)#([^\s#]*)$/, '').trim();
+            this.form.title = this.form.title.replace(/(?<!\S)#[^\s#]*$/, '');
             if (!this.form.tag_ids.includes(tagId)) {
                 this.form.tag_ids.push(tagId);
             }
@@ -1391,9 +1519,7 @@ function todoApp() {
         // Called when user clicks a name in the share dropdown
         selectShareUser(who) {
             this.form.title = this.form.title
-                .replace(/<\+[^>]*$/, '')
-                .replace(/(?:^|\s)\+[^\s+]*$/, ' ')
-                .replace(/\s+/g, ' ').trim();
+                .replace(/<\+[^>]*$|(?<!\S)\+[^\s+]*$/, (token, offset, title) => titleShortcutSeparator(title, offset));
             if (who && !this.form.share_emails.includes(who)) {
                 this.form.share_emails.push(who);
             }

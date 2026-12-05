@@ -42,6 +42,7 @@
     "schedule": "Schedule",
     "today": "Today",
     "all": "All",
+    "uncategorized": "Uncategorized",
     "pending": "Pending",
     "active": "Active now",
     "completed": "Completed",
@@ -50,7 +51,6 @@
     "new_todo": "New todo",
     "add_task": "Add task",
     "account": "Account",
-    "delete_tag": "Delete tag {tag}",
     "new": "New",
     "settings": "Settings",
     "sign_out": "Sign out",
@@ -96,6 +96,7 @@
   },
   "task": {
     "detail": "Task detail",
+    "open": "Open task",
     "refresh_failed": "Couldn’t refresh this task.",
     "actions": "Task actions",
     "activates": "Activates:",
@@ -150,6 +151,9 @@
     "edit": "Edit todo",
     "title": "Title",
     "title_placeholder": "What needs doing?",
+    "edit_title": "Edit title",
+    "description": "Description",
+    "edit_description": "Edit description",
     "smart_schedule": "Detect date in title",
     "detected_schedule": "Scheduled for {when}",
     "smart_schedule_example": "Pay invoice Friday at 1pm",
@@ -247,8 +251,17 @@
     "undo": "Undo"
   },
   "confirm": {
-    "delete_todo": "Delete this todo?",
-    "delete_tag": "Delete this tag? It will be removed from all todos."
+    "delete_todo": "Delete this todo?"
+  },
+  "project_delete": {
+    "title": "Delete {name}",
+    "choose_action": "What should happen to the tasks?",
+    "move": "Move tasks to Uncategorized",
+    "move_hint": "Keeps the tasks and their subtasks. Removes the tasks in this project from any other projects as well.",
+    "delete_tasks": "Delete tasks with the project",
+    "delete_hint": "Permanently deletes every task in this project and its subtasks, including tasks in other projects.",
+    "confirm_move": "Delete project",
+    "confirm_delete": "Delete project and tasks"
   },
   "date": {
     "active_now": "Active now"

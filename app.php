@@ -26,7 +26,7 @@ function db(): PDO {
     return $db;
 }
 
-function db_init(PDO $db): void {
+function db_init(PDO $db, bool $transaction_open = false): void {
     $notification_schema = "CREATE TABLE IF NOT EXISTS notifications_sent (
         todo_id          INTEGER NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
         user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -46,12 +46,14 @@ function db_init(PDO $db): void {
             id       INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             name     TEXT NOT NULL,
-            color    TEXT DEFAULT '#6366f1'
+            color    TEXT DEFAULT '#6366f1',
+            task_only INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS todos (
             id               INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             title            TEXT NOT NULL,
+            description      TEXT,
             active_at        DATETIME,
             schedule_version INTEGER NOT NULL DEFAULT 0,
             completed_at     DATETIME,
@@ -72,6 +74,7 @@ function db_init(PDO $db): void {
             todo_id    INTEGER NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
             user_id    INTEGER NOT NULL REFERENCES users(id),
             body       TEXT NOT NULL,
+            source_author TEXT,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         );
         CREATE TABLE IF NOT EXISTS todo_shares (
@@ -122,13 +125,16 @@ function db_init(PDO $db): void {
             expires_at INTEGER NOT NULL
         );
     ");
-    migrate_notification_schedule($db, $notification_schema);
+    migrate_notification_schedule($db, $notification_schema, $transaction_open);
+    migrate_todoist_section_tags($db, $transaction_open);
     // Migrations: add columns if they don't exist yet
     foreach ([
         "ALTER TABLE users ADD COLUMN telegram_chat_id TEXT",
         "ALTER TABLE users ADD COLUMN notify_channel TEXT NOT NULL DEFAULT 'telegram'",
         "ALTER TABLE todos ADD COLUMN priority INTEGER NOT NULL DEFAULT 4",
         "ALTER TABLE todos ADD COLUMN parent_id INTEGER REFERENCES todos(id) ON DELETE CASCADE",
+        "ALTER TABLE todos ADD COLUMN description TEXT",
+        "ALTER TABLE comments ADD COLUMN source_author TEXT",
         "ALTER TABLE users ADD COLUMN locale TEXT NOT NULL DEFAULT 'en'",
         "ALTER TABLE users ADD COLUMN display_name TEXT",
         "ALTER TABLE users ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 1",
@@ -139,13 +145,14 @@ function db_init(PDO $db): void {
     try {
         $db->exec("CREATE UNIQUE INDEX IF NOT EXISTS users_display_name_lower ON users (lower(display_name)) WHERE display_name IS NOT NULL AND display_name != ''");
     } catch (PDOException) {}
+    $db->exec('CREATE INDEX IF NOT EXISTS todos_parent_id ON todos(parent_id)');
 }
 
-function migrate_notification_schedule(PDO $db, string $notification_schema): void {
+function migrate_notification_schedule(PDO $db, string $notification_schema, bool $transaction_open): void {
     $version_column = "SELECT 1 FROM pragma_table_info('todos') WHERE name = 'schedule_version'";
     if ($db->query($version_column)->fetchColumn()) return;
 
-    $db->exec('BEGIN IMMEDIATE');
+    if (!$transaction_open) $db->exec('BEGIN IMMEDIATE');
     try {
         // Another request may have upgraded the database while this one waited for the lock.
         if (!$db->query($version_column)->fetchColumn()) {
@@ -156,9 +163,45 @@ function migrate_notification_schedule(PDO $db, string $notification_schema): vo
                        SELECT todo_id, user_id, sent_at FROM notifications_sent_legacy');
             $db->exec('DROP TABLE notifications_sent_legacy');
         }
-        $db->exec('COMMIT');
+        if (!$transaction_open) $db->exec('COMMIT');
     } catch (Throwable $e) {
-        $db->exec('ROLLBACK');
+        if (!$transaction_open) $db->exec('ROLLBACK');
+        throw $e;
+    }
+}
+
+function migrate_todoist_section_tags(PDO $db, bool $transaction_open): void {
+    $task_only_column = "SELECT 1 FROM pragma_table_info('tags') WHERE name = 'task_only'";
+    if ($db->query($task_only_column)->fetchColumn()) return;
+
+    if (!$transaction_open) $db->exec('BEGIN IMMEDIATE');
+    try {
+        if (!$db->query($task_only_column)->fetchColumn()) {
+            $db->exec('ALTER TABLE tags ADD COLUMN task_only INTEGER NOT NULL DEFAULT 0');
+            if ($db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='todoist_import_tasks'")->fetchColumn()) {
+                // Legacy imports gave both the project and its qualified section tag to the same task.
+                $db->exec("
+                    WITH section_projects AS (
+                        SELECT DISTINCT project.user_id, project.name
+                        FROM todoist_import_tasks source
+                        JOIN todo_tags section_link ON section_link.todo_id = source.todo_id
+                        JOIN tags section ON section.id = section_link.tag_id
+                        JOIN todo_tags project_link ON project_link.todo_id = source.todo_id
+                        JOIN tags project ON project.id = project_link.tag_id AND project.user_id = section.user_id
+                        WHERE substr(section.name, 1, length(project.name) + 3) = (project.name || ' / ') COLLATE NOCASE
+                    )
+                    UPDATE tags SET task_only = 1
+                    WHERE EXISTS (
+                        SELECT 1 FROM section_projects project
+                        WHERE project.user_id = tags.user_id
+                          AND substr(tags.name, 1, length(project.name) + 3) = (project.name || ' / ') COLLATE NOCASE
+                    )
+                ");
+            }
+        }
+        if (!$transaction_open) $db->exec('COMMIT');
+    } catch (Throwable $e) {
+        if (!$transaction_open) $db->exec('ROLLBACK');
         throw $e;
     }
 }
@@ -1038,6 +1081,7 @@ function parse_date_tag(string $raw, ?DateTimeImmutable $now = null): ?array {
     $dow = task_weekdays();
     $weekday_pattern = '/(?:^|(?<=\s))(' . implode('|', array_keys($dow)) . ')\.?(?=\s|$)/u';
     $same_weekday = false;
+    $infer_year = false;
 
     if (str_contains($s, 'übermorgen') || str_contains($s, 'uebermorgen') || preg_match('/\bday after tomorrow\b/', $s)) {
         $dateStr = $fmt($addDays(2));
@@ -1059,11 +1103,15 @@ function parse_date_tag(string $raw, ?DateTimeImmutable $now = null): ?array {
         $dateStr = $fmt($addDays($diff ?: 7));
         $s = trim(str_replace($match[0], ' ', $s));
     } elseif (preg_match('/(?<!\S)' . TASK_DOTTED_DATE . '(?!\S)/', $s, $match)) {
+        $day = (int) $match[1];
+        $month = (int) $match[2];
         $year = $match[3] ?? '';
-        $y = $year === '' ? (int) $today->format('Y') : (int) $year;
-        if (strlen($year) === 2) $y += 2000;
-        if (!checkdate((int) $match[2], (int) $match[1], $y)) return null;
-        $dateStr = sprintf('%04d-%02d-%02d', $y, (int) $match[2], (int) $match[1]);
+        $infer_year = $year === '';
+        $y = (int) $year;
+        if ($infer_year) $y = (int) $today->format('Y');
+        elseif (strlen($year) === 2) $y += 2000;
+        if (!checkdate($month, $day, $infer_year ? 2000 : $y)) return null;
+        $dateStr = sprintf('%04d-%02d-%02d', $y, $month, $day);
         $s = trim(str_replace($match[0], ' ', $s));
     } elseif (preg_match('/(?<!\S)(\d{4})-(\d{2})-(\d{2})(?!\S)/', $s, $match)) {
         if (!checkdate((int) $match[2], (int) $match[3], (int) $match[1])) return null;
@@ -1087,6 +1135,13 @@ function parse_date_tag(string $raw, ?DateTimeImmutable $now = null): ?array {
     if ($h !== null && ($h > 23 || $m > 59)) return null;
     if ($same_weekday && $h !== null && $today->setTime($h, $m) > $now) {
         $dateStr = $fmt($today);
+    }
+    if ($infer_year) {
+        // Resolve the year after parsing the time, including a bare hour.
+        while (!checkdate($month, $day, $y) || $today->setDate($y, $month, $day)->setTime($h ?? 9, $m) <= $now) {
+            $y++;
+        }
+        $dateStr = sprintf('%04d-%02d-%02d', $y, $month, $day);
     }
 
     return [
@@ -1255,15 +1310,16 @@ function find_share_user(int $uid, string $who): ?array {
     return $stmt->fetch() ?: null;
 }
 
-function find_or_create_tag(int $uid, string $name): int {
-    $stmt = db()->prepare('SELECT id FROM tags WHERE user_id=? AND lower(name)=lower(?)');
+function find_or_create_tag(int $uid, string $name, ?PDO $connection = null): int {
+    $connection ??= db();
+    $stmt = $connection->prepare('SELECT id FROM tags WHERE user_id=? AND lower(name)=lower(?) ORDER BY id LIMIT 1');
     $stmt->execute([$uid, $name]);
     $id = $stmt->fetchColumn();
     if ($id) return (int) $id;
     $colors = ['#5b4dff', '#ec4899', '#f59e0b', '#10b981', '#3b82f6', '#ef4444', '#8b5cf6', '#14b8a6'];
-    db()->prepare('INSERT INTO tags (user_id,name,color) VALUES (?,?,?)')
+    $connection->prepare('INSERT INTO tags (user_id,name,color) VALUES (?,?,?)')
         ->execute([$uid, $name, $colors[array_rand($colors)]]);
-    return (int) db()->lastInsertId();
+    return (int) $connection->lastInsertId();
 }
 
 function create_todo_from_text(int $uid, string $text): ?array {
